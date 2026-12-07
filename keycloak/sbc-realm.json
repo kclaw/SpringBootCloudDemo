@@ -155,7 +155,7 @@
       "config": {
         "clientId": "${SBC_FACEBOOK_CLIENT_ID}",
         "clientSecret": "${SBC_FACEBOOK_CLIENT_SECRET}",
-        "defaultScope": "email"
+        "defaultScope": "public_profile"
       }
     }
   ],

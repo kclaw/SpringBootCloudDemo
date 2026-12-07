@@ -291,6 +291,12 @@ the Facebook user id.
 - Facebook users get the client's default scopes but **no realm `ADMIN`
   role**. Assign roles/scopes explicitly in Keycloak if they need admin
   endpoints.
+- The IdP requests only `public_profile` (set as `defaultScope` in
+  `sbc-realm.json`). Many Meta app types reject the `email` permission with
+  **Invalid Scopes: email**; the demo does not need it, and Keycloak falls back
+  to the Facebook numeric id as the brokered username. If you want the
+  Facebook email, add the classic **Facebook Login** product to a Consumer app
+  and set `defaultScope` to `public_profile,email`.
 - To turn Facebook login off again, set `SBC_FACEBOOK_ENABLED: "false"` in the
   Secret (or delete `keycloak-facebook`) and restart Keycloak.
 
