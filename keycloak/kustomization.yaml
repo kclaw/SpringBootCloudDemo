@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Apply with: kubectl apply -k keycloak
+namespace: keycloak
+resources:
+  - keycloak.yaml
+  - ingress.yaml
+
+# Mounted into the Keycloak pod at /opt/keycloak/data/import and loaded by
+# `start-dev --import-realm`. The hash suffix makes a realm change roll the pod.
+configMapGenerator:
+  - name: keycloak-realm
+    files:
+      - sbc-realm.json
+  # Custom login theme (login.ftl + CSS). Mounted at /opt/keycloak/themes/sbc;
+  # the realm selects it with "loginTheme": "sbc".
+  - name: keycloak-theme
+    files:
+      - theme.properties=themes/sbc/login/theme.properties
+      - login.ftl=themes/sbc/login/login.ftl
+      - sbc.css=themes/sbc/login/resources/css/sbc.css
+# Keep the name stable so the Deployment volume reference is predictable.
+# After editing sbc-realm.json run: kubectl -n keycloak rollout restart deploy/keycloak
+generatorOptions:
+  disableNameSuffixHash: true

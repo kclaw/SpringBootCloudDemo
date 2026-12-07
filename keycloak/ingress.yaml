@@ -1,0 +1,29 @@
+# Exposes Keycloak to the browser so users can register and log in.
+# The nginx ingress controller already maps host port 80/443 into the kind
+# node (see k8s/kind-config.yaml), so no port-forward is needed.
+#
+# Add to C:\Windows\System32\drivers\etc\hosts:
+#   127.0.0.1 auth.springbootcloud.local
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: keycloak
+  labels:
+    app.kubernetes.io/part-of: springbootcloud
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: auth.springbootcloud.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: 8080

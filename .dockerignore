@@ -1,0 +1,9 @@
+**/target
+**/data
+**/logs
+**/.idea
+**/.vscode
+**/*.rar
+**/*.log
+.git
+k8s/README.md

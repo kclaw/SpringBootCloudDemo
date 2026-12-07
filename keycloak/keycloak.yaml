@@ -1,0 +1,126 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: keycloak
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keycloak-admin
+  namespace: keycloak
+type: Opaque
+stringData:
+  # Demo-only credentials. Recreated on every start (in-memory DB).
+  username: myadmin
+  password: CHANGE-ME-STRONG
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.0.7
+          imagePullPolicy: IfNotPresent
+          # LOCAL / DEMO OIDC. Not production: in-memory DB, no TLS, no backups.
+          # --import-realm recreates the `sbc` realm from sbc-realm.json on every
+          # start, so an in-memory restart no longer loses the realm/client/users.
+          args: ["start-dev", "--import-realm", "--http-enabled=true", "--health-enabled=true"]
+          env:
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-admin
+                  key: username
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-admin
+                  key: password
+            # Public, browser-reachable issuer (via the nginx Ingress below).
+            # It must be the same value in OIDC_ISSUER_URI so the token `iss`
+            # matches. Browsers resolve it through a hosts entry; pods fetch
+            # JWKS over the in-cluster Service (see OIDC_JWKS_URI).
+            - name: KC_HOSTNAME
+              value: http://auth.springbootcloud.local
+
+            - name: KC_HOSTNAME_STRICT
+              value: "false"
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          volumeMounts:
+            - name: realm-import
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            - name: theme
+              mountPath: /opt/keycloak/themes/sbc
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            periodSeconds: 10
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+      volumes:
+        - name: realm-import
+          configMap:
+            name: keycloak-realm
+        # Project each theme file to its path under the theme directory. The
+        # volume root is the theme root (/opt/keycloak/themes/sbc).
+        - name: theme
+          configMap:
+            name: keycloak-theme
+            items:
+              - key: theme.properties
+                path: login/theme.properties
+              - key: login.ftl
+                path: login/login.ftl
+              - key: sbc.css
+                path: login/resources/css/sbc.css
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: keycloak
+spec:
+  selector:
+    app: keycloak
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: management
+      port: 9000
+      targetPort: management

@@ -1,0 +1,43 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: springbootcloud
+  namespace: springbootcloud
+  labels:
+    app.kubernetes.io/part-of: springbootcloud
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "10"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    # The React SPA is stateless (Bearer tokens), so affinity is not required
+    # for it. It is kept for the optional oauth2Login/BFF path, whose
+    # authorization request + session are held in memory per gateway pod. With
+    # more than one replica the callback must land on the same pod. Use Spring
+    # Session + Redis for replica-count-independent sessions in production.
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/session-cookie-name: "SBCAFFINITY"
+    nginx.ingress.kubernetes.io/session-cookie-samesite: "Lax"
+spec:
+  ingressClassName: nginx
+  rules:
+    # Host-less fallback so http://127.0.0.1 and http://localhost also work
+    # in local development. Drop this rule in a real environment and keep
+    # only the named host below.
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 8080
+    - host: springbootcloud.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-gateway
+                port:
+                  number: 8080

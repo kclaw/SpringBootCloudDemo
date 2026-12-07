@@ -1,0 +1,13 @@
+target/
+logs/
+data/
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+.mvn/
+*.swp
+# local artifacts
+SpringBootCloud.rar

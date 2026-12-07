@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: springbootcloud
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - redis.yaml
+  - postgres.yaml
+  - eureka-server.yaml
+  - api-gateway.yaml
+  - user-service.yaml
+  - order-service.yaml
+  - notification-service.yaml
+  - ingress.yaml
+
+# Pin image versions here when you publish them to a registry.
+images:
+  - name: springbootcloud/eureka-server
+    newTag: latest
+  - name: springbootcloud/api-gateway
+    newTag: latest
+  - name: springbootcloud/user-service
+    newTag: latest
+  - name: springbootcloud/order-service
+    newTag: latest
+  - name: springbootcloud/notification-service
+    newTag: latest

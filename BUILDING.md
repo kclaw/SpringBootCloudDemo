@@ -1,0 +1,287 @@
+# Build & Demo Guide
+
+This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce microservices demo** locally: React SPA + API Gateway (BFF/resource server) + microservices + Eureka + PostgreSQL + Redis + Keycloak (OIDC), deployed to a local **kind** Kubernetes cluster.
+
+> Demo only. The bundled Keycloak uses `start-dev` (in-memory), demo users/passwords, HTTP, and sample secrets. Do not use as-is for production.
+
+## What you will demonstrate
+
+- Spring Cloud Gateway routing + Eureka service discovery / load balancing
+- DDD order domain (pricing/stock domain services, aggregate invariants)
+- CQRS-style command/query separation (separate read models)
+- Transactional outbox → Redis Streams → notification consumer
+- OIDC/OAuth2 JWT security (no homegrown JWT)
+- React SPA login via **Authorization Code + PKCE** (Keycloak), Bearer token calls to the gateway
+- Self-registration and JIT numeric `customer_id` provisioning (no `customerId` trusted from request body)
+- Object-level authorization (a user can only read/cancel their own order; admin scope can list all)
+
+## Architecture
+
+```text
+Browser (React SPA, PKCE)
+  -> http://127.0.0.1/                  (nginx ingress -> api-gateway)
+  -> http://auth.springbootcloud.local/  (nginx ingress -> Keycloak)
+
+api-gateway (Spring Cloud Gateway, JWT resource server, serves SPA)
+  -> /api/catalog, /api/orders  -> order-service   (PostgreSQL + outbox + read models)
+  -> /api/users                 -> user-service    (ACL / JIT customer provisioning)
+  -> /api/notifications         -> notification-service (Redis Stream consumer)
+  -> Eureka service discovery
+
+order-service --outbox--> Redis Streams (orders:events) --> notification-service
+```
+
+## Prerequisites
+
+Install these and make sure they are on your `PATH`:
+
+| Tool | Tested with | Notes |
+|---|---|---|
+| Docker Desktop | Docker Engine 20+ | Kubernetes not required; kind creates its own cluster |
+| kind | v0.20+ | Local Kubernetes in Docker |
+| kubectl | v1.27+ | Cluster admin access to the kind cluster |
+| Java (JDK) | 17 | `java -version` should show 17 |
+| Maven | 3.9+ | Used by the image build (`mvnw` is not included) |
+| Git | 2.40+ | For cloning/publishing |
+| GitHub CLI (`gh`) | optional | Convenient for `gh repo create` / auth |
+
+Verify:
+
+```powershell
+docker version
+kind version
+kubectl version --client
+java -version
+mvn -version
+git --version
+```
+
+> Windows note: run the commands in **PowerShell**. If a local port-forward to `8761`/`8080` is already in use, stop that process first.
+
+## 1. Get the source
+
+```powershell
+git clone https://github.com/<your-username>/SpringBootCloud.git
+cd SpringBootCloud
+```
+
+If you already have this folder, just `cd` into it.
+
+## 2. (Optional) Run unit tests
+
+```powershell
+mvn -f order-service/pom.xml test
+```
+
+The core domain tests (pricing, stock, aggregate, ACL translation, security rules) live in `order-service`.
+
+## 3. Build container images
+
+The Dockerfile is a multi-stage build (Maven build inside Docker), so you do not need a local Maven build for packaging — but Docker must be running.
+
+```powershell
+.\k8s\build-images.ps1
+```
+
+This builds:
+
+```text
+springbootcloud/eureka-server:latest
+springbootcloud/api-gateway:latest
+springbootcloud/user-service:latest
+springbootcloud/order-service:latest
+springbootcloud/notification-service:latest
+```
+
+Confirm:
+
+```powershell
+docker images "springbootcloud/*"
+```
+
+## 4. Create the local Kubernetes cluster
+
+The repo includes a kind config that publishes ports 80/443 (needed for ingress on Windows):
+
+```powershell
+kind create cluster --name my-cluster --config k8s/kind-config.yaml
+kubectl cluster-info --context kind-my-cluster
+```
+
+If the cluster already exists, reuse it (do **not** delete it unless you want a clean slate).
+
+## 5. Install ingress-nginx
+
+```powershell
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/kind/deploy.yaml
+kubectl label node my-cluster-control-plane ingress-ready=true --overwrite
+kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller --timeout=300s
+```
+
+## 6. Load images into kind
+
+kind nodes cannot see your host Docker images unless you load them:
+
+```powershell
+$images = @('eureka-server','api-gateway','user-service','order-service','notification-service')
+foreach ($img in $images) { kind load docker-image --name my-cluster "springbootcloud/${img}:latest" }
+```
+
+## 7. Deploy Keycloak and the application
+
+Deploy Keycloak first (it imports the `sbc` realm), then the app:
+
+```powershell
+kubectl apply -k keycloak
+kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+
+kubectl apply -k k8s
+kubectl -n springbootcloud rollout status deployment/eureka-server --timeout=300s
+kubectl -n springbootcloud rollout status deployment/user-service --timeout=300s
+kubectl -n springbootcloud rollout status deployment/order-service --timeout=300s
+kubectl -n springbootcloud rollout status deployment/notification-service --timeout=300s
+kubectl -n springbootcloud rollout status deployment/api-gateway --timeout=300s
+```
+
+Check:
+
+```powershell
+kubectl -n keycloak get pods
+kubectl -n springbootcloud get pods
+kubectl -n springbootcloud get ingress
+```
+
+## 8. Configure local DNS (hosts file)
+
+Add this line to `C:\Windows\System32\drivers\etc\hosts` **as Administrator**:
+
+```text
+127.0.0.1 auth.springbootcloud.local springbootcloud.local
+```
+
+PowerShell (elevated):
+
+```powershell
+Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "127.0.0.1 auth.springbootcloud.local springbootcloud.local"
+```
+
+Why `127.0.0.1`: on Windows `localhost` can resolve to `::1` while the ingress listens on IPv4 only.
+
+Flush DNS (optional):
+
+```powershell
+ipconfig /flushdns
+```
+
+## 9. Verify the demo
+
+### 9.1 Browser (React SPA + PKCE)
+
+1. Open `http://127.0.0.1/` (or `http://springbootcloud.local/`).
+2. Click **Sign in with Keycloak**.
+3. Sign in with a demo user:
+   - `alice` / `password` (has `customer_id=7`, realm role `ADMIN`)
+   - `bob` / `password` (has `customer_id=8`, no admin)
+4. Click **Load catalog** (200) and **Place order** (201 + order details).
+5. Try **List orders (admin)**: `alice` gets 200; `bob` gets 403.
+
+Self-registration:
+- Click **Create account**, register a new user, then sign in. The first order triggers JIT provisioning of a numeric `customer_id` (visible in the order response).
+
+Expected security behavior:
+- No token / not signed in -> API returns 401
+- User can read/cancel only their own orders (403 on someone else’s)
+- `customerId` in a request body is ignored; identity comes from the JWT
+
+### 9.2 API smoke test (Bearer token)
+
+```powershell
+$body = "grant_type=password&client_id=springbootcloud&username=alice&password=password&scope=openid%20orders.read%20orders.write%20orders.cancel%20catalog.read%20customer.read"
+[System.IO.File]::WriteAllText("$env:TEMP\token-body.txt", $body, [System.Text.UTF8Encoding]::new($false))
+$token = (curl.exe -s --resolve "auth.springbootcloud.local:80:127.0.0.1" -X POST "http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" --data-binary "@$env:TEMP\token-body.txt" | ConvertFrom-Json).access_token
+
+curl.exe -s -i -H "Authorization: Bearer $token" http://127.0.0.1/api/catalog
+```
+
+Place an order (send JSON from a file; PowerShell quoting can mangle inline JSON):
+
+```powershell
+'{"items":[{"productId":"keyboard","quantity":1}]}' | Set-Content "$env:TEMP\order.json" -NoNewline -Encoding ascii
+curl.exe -s -i -X POST http://127.0.0.1/api/orders -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data-binary "@$env:TEMP\order.json"
+```
+
+### 9.3 Outbox / event flow
+
+```powershell
+kubectl -n springbootcloud logs deploy/order-service --tail=100
+kubectl -n springbootcloud logs deploy/notification-service --tail=100
+kubectl -n springbootcloud exec deploy/redis -- redis-cli XRANGE orders:events - +
+```
+
+Look for `Published outbox event` (order-service) and `NOTIFICATION: received OrderPlaced` (notification-service).
+
+## 10. Useful endpoints
+
+| URL | Purpose |
+|---|---|
+| `http://127.0.0.1/` | React SPA (gateway) |
+| `http://auth.springbootcloud.local/realms/sbc/.well-known/openid-configuration` | OIDC discovery |
+| `http://auth.springbootcloud.local/admin/master/console/` | Keycloak admin (`myadmin` / `CHANGE-ME-STRONG`) |
+| `http://auth.springbootcloud.local/realms/sbc/account/` | Keycloak user account console |
+| `http://127.0.0.1:8761` (port-forward) | Eureka dashboard |
+
+Port-forward Eureka if needed:
+
+```powershell
+kubectl -n springbootcloud port-forward svc/eureka-server 8761:8761
+```
+
+## Troubleshooting
+
+- **`401` with a token**: `iss` must be exactly `http://auth.springbootcloud.local/realms/sbc`; make sure you requested the token from that issuer.
+- **Browser login redirect fails**: hosts file missing `auth.springbootcloud.local`; use `127.0.0.1`.
+- **`Invalid scopes` on login**: hard reload the SPA (`Ctrl+F5`) — an old cached page may request scopes the realm does not define.
+- **`503`/`500` right after rollout**: Eureka/LB cache warm-up; retry for 30–90s.
+- **`ImagePullBackOff` / `ErrImageNeverPull`**: image not loaded into kind; re-run the `kind load docker-image` step.
+- **PVC Pending**: kind provides a default StorageClass; check `kubectl get storageclass`.
+- **Keycloak changes disappear**: expected (`start-dev`, in-memory). Edit `keycloak/sbc-realm.json` and re-apply.
+- **PowerShell JSON parse errors**: send JSON with `--data-binary "@file"`.
+
+More detail: [`README.md`](README.md), [`TESTING.md`](TESTING.md), [`k8s/README.md`](k8s/README.md), [`keycloak/README.md`](keycloak/README.md), [`docs/OIDC_JWT.md`](docs/OIDC_JWT.md).
+
+## Cleanup
+
+```powershell
+kubectl delete -k k8s
+kubectl delete -k keycloak
+kind delete cluster --name my-cluster
+```
+
+Remove the hosts entry if you no longer need it.
+
+## Publishing to GitHub (demonstration)
+
+This folder is not a git repo yet. To publish it as a demo repository:
+
+```powershell
+# 1) (once) authenticate GitHub CLI, or use a PAT/SSH remote
+gh auth login -h github.com
+
+# 2) initialize and commit
+git init
+git add .
+git commit -m "Initial demo: Spring Cloud microservices + CQRS + OIDC/PKCE"
+
+# 3) create a GitHub repo and push (public demo)
+gh repo create SpringBootCloud --public --source=. --remote=origin --push
+```
+
+If you prefer manual remote setup:
+
+```powershell
+git remote add origin https://github.com/<your-username>/SpringBootCloud.git
+git branch -M main
+git push -u origin main
+```
+
+Before pushing, confirm you are comfortable publishing demo secrets/config in `k8s/secret.yaml` and `keycloak/` (they are intentionally demo values). For a real project, move secrets to a secret manager and rotate credentials.

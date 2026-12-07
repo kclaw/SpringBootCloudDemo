@@ -1,0 +1,393 @@
+﻿# How to test it works
+
+Tested procedure for the gateway + DDD + ACL + transactional outbox stack.
+
+For the Kubernetes version, see [`k8s/README.md`](k8s/README.md).
+
+> **Security is enabled.** Every `/api/**` endpoint (except actuator health)
+> requires `Authorization: Bearer <access_token>`, and `customerId` is no longer
+> accepted in request bodies (it comes from the JWT `customer_id` claim). The
+> local issuer, user, scopes, and token instructions live in
+> [`keycloak/README.md`](keycloak/README.md). The examples below that call `/api/**`
+> without a token will return `401` until you add the header. The bundled
+> issuer advertises its in-cluster name, so the verified secured flow is the
+> kind stack in **section 8**, not local `mvn spring-boot:run`.
+
+## 0. Start infra
+
+From the project root:
+
+```powershell
+docker compose up -d redis
+docker compose ps
+docker compose exec -T redis redis-cli PING
+```
+
+Expected: `springbootcloud-redis` is `healthy` and Redis replies `PONG`.
+
+Optional UI: http://localhost:5540 (RedisInsight).
+
+## 1. Start the services
+
+Start in this order (separate terminals or your IDE):
+
+```powershell
+cd eureka-server;        mvn spring-boot:run
+cd api-gateway;          mvn spring-boot:run
+cd user-service;         mvn spring-boot:run
+cd order-service;        mvn spring-boot:run
+cd notification-service; mvn spring-boot:run
+```
+
+Wait until Eureka shows all services:
+
+```powershell
+Start-Process http://localhost:8761
+```
+
+Readiness checks:
+
+```powershell
+Invoke-RestMethod http://localhost:8083/actuator/health
+Invoke-RestMethod http://localhost:8084/actuator/health
+Invoke-RestMethod http://localhost:8080/api/users/1
+```
+
+Expected: `status = UP`, and the user response contains `"servedBy": "user-service:8081"`.
+
+## 2. Happy path: order -> outbox -> Redis -> consumer
+
+Place an order through the gateway:
+
+```powershell
+$body = @{
+  items = @(
+    @{ productId = "keyboard"; quantity = 2; unitPrice = 49.99 },
+    @{ productId = "mouse";    quantity = 1; unitPrice = 19.50 }
+  )
+} | ConvertTo-Json -Depth 5
+
+$order = Invoke-RestMethod -Method Post `
+  -Uri http://localhost:8080/api/orders `
+  -ContentType 'application/json' `
+  -Body $body
+
+$order | ConvertTo-Json -Depth 5
+```
+
+Expected:
+
+- HTTP `201`
+- `status = PLACED`
+- `subtotal = 119.48`, `discount = 5.97`, `shipping = 0.00`, `tax = 9.08`
+- `total = 122.59`, `currency = USD` (customer `7` is `PLUS`, 5% off + 8% tax, free shipping over 100)
+- order `unitPrice` comes from the catalog; `unitPrice` in the request is optional and must match
+
+Prove the order was persisted by the JPA adapter:
+
+```powershell
+Invoke-RestMethod "http://localhost:8080/api/orders/$($order.orderId)" | ConvertTo-Json -Depth 5
+```
+
+Check the outbox was published to Redis:
+
+```powershell
+docker compose exec -T redis redis-cli XREVRANGE orders:events + - COUNT 1
+```
+
+Expected: one entry with `eventType=OrderPlaced`, `aggregateId=<orderId>`, and the JSON payload.
+
+Check the consumer:
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/notifications | ConvertTo-Json -Depth 5
+```
+
+Expected: the same `eventId` and `payload`.
+
+Check the consumer group has no lag:
+
+```powershell
+docker compose exec -T redis redis-cli XINFO GROUPS orders:events
+```
+
+Expected: `lag 0`, `pending 0`.
+
+## 3. ACL checks
+
+Missing external customer (`user-service` returns 404, ACL maps it):
+
+```powershell
+$body = '{"items":[{"productId":"x","quantity":1,"unitPrice":1.00}]}'
+try {
+  Invoke-WebRequest -Method Post -Uri http://localhost:8080/api/orders `
+    -ContentType 'application/json' -Body $body -ErrorAction Stop
+} catch { "HTTP $([int]$_.Exception.Response.StatusCode)" }
+```
+
+Expected: `HTTP 404`.
+
+Inactive external customer (`account_status = I`):
+
+```powershell
+$body = '{"items":[{"productId":"x","quantity":1,"unitPrice":1.00}]}'
+try {
+  Invoke-WebRequest -Method Post -Uri http://localhost:8080/api/orders `
+    -ContentType 'application/json' -Body $body -ErrorAction Stop
+} catch { "HTTP $([int]$_.Exception.Response.StatusCode)" }
+```
+
+Expected: `HTTP 409` (the external status was translated to `active=false` and the domain rejected the order).
+
+## 4. Outbox guarantee: Redis down, order still succeeds
+
+Stop the broker:
+
+```powershell
+docker compose stop redis
+```
+
+Place an order while Redis is down:
+
+```powershell
+$body = '{"items":[{"productId":"monitor","quantity":1,"unitPrice":199.00}]}'
+$order = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/orders `
+  -ContentType 'application/json' -Body $body
+"status=$($order.status) total=$($order.total)"
+```
+
+Expected: **still `201` / `PLACED`**. The order and outbox row committed in H2; the event is just waiting to be published.
+
+Check the retry in the order-service log:
+
+```powershell
+Select-String -Path order-service\logs\order.log -Pattern "Could not publish" | Select-Object -Last 3
+```
+
+Start Redis again:
+
+```powershell
+docker compose start redis
+Start-Sleep -Seconds 10
+```
+
+Verify delivery:
+
+```powershell
+Select-String -Path order-service\logs\order.log -Pattern "Published outbox" | Select-Object -Last 3
+docker compose exec -T redis redis-cli XREVRANGE orders:events + - COUNT 1
+Invoke-RestMethod http://localhost:8080/api/notifications | ConvertTo-Json -Depth 5
+docker compose exec -T redis redis-cli XINFO GROUPS orders:events
+```
+
+Expected:
+
+- publisher log now shows `Published outbox event ...`
+- Redis has the pending event
+- `/api/notifications` contains it
+- consumer group `lag 0`
+
+## 5. Optional: restart the consumer
+
+```powershell
+# stop and restart notification-service, then place a new order
+```
+
+Expected: it rejoins `notification-group`, resumes from the last delivered offset,
+and does not re-deliver already-acknowledged events. The in-memory `/notifications`
+feed resets on restart, but the Redis consumer group keeps the real offset.
+
+## 6. Automated tests
+
+```powershell
+cd order-service
+mvn test
+```
+
+Expected: `BUILD SUCCESS` (aggregate invariants + ACL translation tests).
+
+## 7. E-commerce domain: catalog, stock, cancellation
+
+**Catalog + server-side pricing.** Requests need only `productId` + `quantity`;
+the `order-service` catalog sets the price. Seeded stock: `keyboard` 49.99
+(100), `mouse` 19.50 (100), `monitor` 199.00 (25), `headset` 79.00 (40),
+`usb-c-hub` 24.99 (2), `webcam` 129.00 (0).
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/catalog | ConvertTo-Json -Depth 5   # GET /catalog
+```
+
+**Stock is reserved atomically.** Placing an order decrements `available`
+(units are returned on cancellation); over-ordering fails and changes nothing:
+
+```powershell
+# webcam has 0 stock -> HTTP 409 InsufficientStockException
+Invoke-RestMethod -Method Post http://localhost:8080/api/orders -ContentType 'application/json' `
+  -Body (@{ items=@(@{ productId="webcam"; quantity=1 }) } | ConvertTo-Json -Depth 5)
+# unknown productId -> HTTP 404 UnknownProductException
+```
+
+**Cancellation.** `POST /orders/{id}/cancel` (optional `{"reason": "..."}`):
+`PLACED` -> `CANCELLED`, stock is released, `OrderCancelled` is emitted to the
+outbox, second cancellation returns `409`. `OrderPlaced` / `OrderCancelled`
+payloads include the priced snapshot (`pricing.subtotal/discount/shipping/tax/
+total/currency`).
+
+```powershell
+Invoke-RestMethod -Method Post "http://localhost:8080/api/orders/$($order.orderId)/cancel" `
+  -ContentType 'application/json' -Body '{"reason":"changed my mind"}'
+```
+
+**Run the domain tests:** `cd order-service; mvn test` -> pricing, stock,
+aggregate, cancellation, event-pulling and ACL translation tests.
+
+## 8. Secured end-to-end: Keycloak + JWT (kind)
+
+The local `mvn spring-boot:run` flow in section 1 has no working issuer, so JWT
+validation fails unless you point `OIDC_*` at a matching issuer. The verified
+setup is the kind stack with the bundled Keycloak (see
+[`keycloak/README.md`](keycloak/README.md)).
+
+Keycloak and the gateway are exposed through the nginx Ingress on port 80. Add
+the Keycloak host to `C:\Windows\System32\drivers\etc\hosts` (as Administrator):
+
+```text
+127.0.0.1 auth.springbootcloud.local
+```
+
+Then:
+
+```powershell
+kubectl apply -k keycloak
+kubectl apply -k k8s
+kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+```
+
+No port-forward is required. The gateway stays on `http://127.0.0.1/`; Keycloak
+is on `http://auth.springbootcloud.local/`.
+
+Get tokens (alice = customer 7 + `ADMIN`, bob = customer 8, no admin):
+
+```powershell
+$resolve = 'auth.springbootcloud.local:80:127.0.0.1'
+function Get-SbcToken([string]$user, [string]$scope) {
+  $raw = curl.exe -sS --resolve $resolve -X POST `
+    http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token `
+    -H 'Content-Type: application/x-www-form-urlencoded' `
+    --data-urlencode 'grant_type=password' --data-urlencode 'client_id=springbootcloud' `
+    --data-urlencode "username=$user" --data-urlencode 'password=password' `
+    --data-urlencode "scope=$scope"
+  ($raw | ConvertFrom-Json).access_token
+}
+$alice = Get-SbcToken 'alice' 'openid orders.read orders.write orders.cancel orders.admin catalog.read customer.read users.read notifications.read'
+$bob   = Get-SbcToken 'bob'   'openid'
+```
+
+`orders.read/write/cancel`, `catalog.read`, `customer.read` are **default**
+client scopes; `orders.admin`, `users.read`, `notifications.read` are
+**optional**, so a plain `scope=openid` token (bob) does not get them.
+
+### 8a. Self-registration + React SPA login (Authorization Code + PKCE)
+
+This is the public-user path: register through Keycloak from the SPA, then call
+the API with a Bearer token held by the browser tab.
+
+1. Open `http://127.0.0.1/` (or `http://springbootcloud.local/`)
+2. Click **Sign in with Keycloak** → **Register** → create a user (e.g. `dave`)
+3. Keycloak redirects back to `/` with an authorization code; the SPA exchanges
+   it using PKCE against the **public** `springbootcloud` client
+4. The SPA stores tokens in `sessionStorage` for that tab and sends
+   `Authorization: Bearer ...`
+5. Click **Load catalog** → `GET /api/catalog` → `200`
+6. Click **Place order** → `POST /api/orders` → `201`, then `GET` the order → `200`
+
+Expected: the response `customerId` is a large numeric id (e.g. `803385497`),
+not a UUID. Keycloak's user has no `customer_id` attribute; the gateway asked
+user-service to provision one and forwarded it as `X-Customer-Id`.
+
+The access token refreshes automatically shortly before it expires. **Sign out**
+clears the tab and uses RP-initiated logout, which also ends the Keycloak SSO
+session; the next API call without a token returns `401`.
+
+### Expected matrix
+
+| Request | Token | Expected |
+|---|---|---|
+| `GET /api/orders` | none | `401` |
+| `POST /api/orders` | none | `401` |
+| `POST /api/orders` valid body | alice | `201` |
+| `GET /api/orders/{id}` own order | alice | `200` |
+| `POST /api/orders/{id}/cancel` own order | alice | `200`, total restored |
+| cancel the same order twice | alice | `409` |
+| `GET /api/orders` | alice (`orders.admin`) | `200` |
+| `GET /api/orders` | bob (no `orders.admin`) | `403` |
+| `GET /api/orders/{aliceOrderId}` | bob | `403` |
+| `POST /api/orders/{aliceOrderId}/cancel` | bob | `403` |
+| `GET /api/users/7` | bob (no `users.read`) | `403` |
+| `GET /api/users/7` | alice (`users.read`) | `200` |
+| `GET /api/catalog` | alice/bob | `200` |
+| `POST /api/orders` valid body | self-registered SPA (Bearer) | `201`, numeric `customerId` |
+| `GET /api/orders/{id}` own order | self-registered SPA (Bearer) | `200` |
+| `GET /api/orders/{aliceOrderId}` | self-registered SPA (Bearer) | `403` |
+| `GET /api/orders` | self-registered SPA (Bearer) | `403` (no `orders.admin`) |
+| `GET /user-service/legacy/users/7` | alice | `404` (Eureka locator disabled) |
+| logout (RP-initiated) then `/api/**` | self-registered SPA | `401` |
+| `POST /api/orders` unknown product | alice | `404` |
+| `POST /api/orders` out-of-stock (`webcam`) | alice | `409` |
+| malformed JSON body | alice | `400` |
+
+Verified live:
+
+```text
+bob POST own order                         201 PLACED
+bob GET all orders (no orders.admin)       403
+alice GET all orders (orders.admin)        200
+bob GET user 7 (no users.read)             403
+alice GET user 7 (users.read)              200
+bob GET alice order                        403
+bob cancel alice order                     403
+alice cancel alice order                   200
+self-registered user POST order            201, customerId=803385497
+self-registered user GET own order         200
+self-registered user GET alice order       403
+self-registered user GET all orders        403
+SPA logout then /api/catalog no token      401
+raw service path /user-service/...         404 (locator off)
+```
+
+Order body (send from a file on Windows):
+
+```powershell
+Set-Content "$env:TEMP\order.json" '{"items":[{"productId":"keyboard","quantity":2},{"productId":"mouse","quantity":1}]}' -NoNewline -Encoding ascii
+curl.exe -sS --noproxy '*' -X POST http://localhost:8080/api/orders `
+  -H "Authorization: Bearer $alice" -H 'Content-Type: application/json' `
+  --data-binary "@$env:TEMP\order.json"
+```
+
+Expected total for that basket: `122.59` (PLUS pricing, free shipping, 8% tax).
+
+### Outbox / consumer check
+
+After placing and cancelling an order:
+
+```powershell
+kubectl -n springbootcloud exec deploy/redis -- redis-cli XLEN orders:events
+kubectl -n springbootcloud exec deploy/redis -- redis-cli XINFO GROUPS orders:events
+kubectl -n springbootcloud logs deploy/notification-service --tail=20
+kubectl -n springbootcloud exec postgres-0 -- env PGPASSWORD=orders-change-me psql -U orders -d orders -t -A -F'|' -c "select count(*), count(*) filter (where published_at is null) from outbox_events;"
+```
+
+Expected: stream grows, group `notification-group` lag `0`, notification logs
+show `OrderPlaced`/`OrderCancelled`, and the outbox query returns
+`<total>|0` (no unpublished rows).
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `503` from gateway | Service not registered yet: open Eureka `:8761`, wait, retry |
+| `404` on `/legacy/users/{id}` | Running an old `user-service` build: rebuild and restart it |
+| `Connection refused` on order placement | Redis stopped: `docker compose start redis` |
+| Notifications stay empty | `notification-service` log must show `Listening to Redis Stream orders:events`; check `XINFO GROUPS` |
+| `Database may be already in use` | Two `order-service` instances on the same H2 file; stop one |
+| Docker daemon unavailable | Start Docker Desktop, then `docker compose up -d redis` |

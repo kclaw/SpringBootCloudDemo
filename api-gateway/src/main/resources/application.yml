@@ -1,0 +1,97 @@
+server:
+  port: 8080
+  # Honor X-Forwarded-* from the nginx Ingress so {baseUrl} in the OAuth2
+  # redirect URI resolves to the public host (springbootcloud.local).
+  forward-headers-strategy: framework
+
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:https://idp.example.com/realms/sbc}
+          jwk-set-uri: ${OIDC_JWKS_URI:https://idp.example.com/realms/sbc/protocol/openid-connect/certs}
+          audiences: ${OIDC_AUDIENCE:springbootcloud}
+      client:
+        registration:
+          keycloak:
+            provider: keycloak
+            client-id: ${OIDC_BFF_CLIENT_ID:springbootcloud-bff}
+            client-secret: ${OIDC_BFF_CLIENT_SECRET:bff-demo-secret-change-me}
+            authorization-grant-type: authorization_code
+            redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
+            client-name: SpringBootCloud
+            # Only default scopes: no orders.admin / users.read / notifications.read,
+            # so a browser user cannot self-grant admin by editing the request.
+            scope: openid,orders.read,orders.write,orders.cancel,catalog.read,customer.read
+        provider:
+          keycloak:
+            # No issuer-uri here on purpose: discovery against the public host
+            # would fail from inside the cluster. Explicit endpoints keep the
+            # browser on the public auth URL while the server talks in-cluster.
+            authorization-uri: ${OIDC_BFF_AUTH_URI:http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/auth}
+            token-uri: ${OIDC_BFF_TOKEN_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/token}
+            jwk-set-uri: ${OIDC_BFF_JWKS_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs}
+            user-info-uri: ${OIDC_BFF_USERINFO_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/userinfo}
+            user-name-attribute: sub
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      discovery:
+        locator:
+          # Off on purpose. Every public endpoint has an explicit /api/** route
+          # below; the locator would also expose raw service paths such as
+          # /user-service/internal/customers/by-sub/{sub} to any logged-in user.
+          enabled: false
+      routes:
+        - id: user-service
+          uri: lb://user-service   # lb:// => resolve from Eureka + load balance
+          predicates:
+            - Path=/api/users/**
+          filters:
+            - StripPrefix=1         # /api/users/1 -> /users/1
+        - id: order-service
+          uri: lb://order-service
+          predicates:
+            - Path=/api/orders/**
+          filters:
+            - StripPrefix=1
+        - id: catalog
+          uri: lb://order-service
+          predicates:
+            - Path=/api/catalog/**
+          filters:
+            - StripPrefix=1
+        - id: notification-service
+          uri: lb://notification-service
+          predicates:
+            - Path=/api/notifications/**
+          filters:
+            - StripPrefix=1
+      default-filters:
+        # The gateway's own CustomerProvisioningFilter keeps the caller's Bearer
+        # token (or, for the optional BFF, the session token) and supplies a JIT
+        # customer id. TokenRelay is not used: it mutates read-only headers.
+        - AddResponseHeader=X-Gateway, spring-cloud-gateway
+    # Spring Cloud LoadBalancer (round-robin by default)
+    loadbalancer:
+      cache:
+        enabled: true
+        ttl: 35s
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,gateway
+
+logging:
+  level:
+    org.springframework.cloud.gateway: INFO
+    org.springframework.cloud.loadbalancer: INFO

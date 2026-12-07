@@ -1,0 +1,552 @@
+# Kubernetes deployment
+
+This directory deploys the complete stack to Kubernetes:
+
+- Eureka discovery server
+- API gateway (2 replicas)
+- User service (2 replicas, so gateway load balancing is visible)
+- Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services)
+- Notification service (Redis Stream consumer)
+- PostgreSQL (replaces the local H2 file database)
+- Redis with AOF persistence
+- Ingress for `springbootcloud.local`
+
+The application code stays the same. Kubernetes-specific values are supplied
+with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
+(PostgreSQL password).
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `kustomization.yaml` | Applies everything in one command |
+| `namespace.yaml` | `springbootcloud` namespace |
+| `configmap.yaml` | Non-secret environment configuration |
+| `secret.yaml` | Demo PostgreSQL credentials |
+| `postgres.yaml` | PostgreSQL `StatefulSet` + `Service` |
+| `redis.yaml` | Redis `Deployment` + PVC + `Service` |
+| `eureka-server.yaml` | Eureka `Deployment` + `Service` |
+| `api-gateway.yaml` | Gateway `Deployment` + `Service` |
+| `user-service.yaml` | User service `Deployment` + `Service` |
+| `order-service.yaml` | Order service `Deployment` + `Service` |
+| `notification-service.yaml` | Notification consumer `Deployment` + `Service` |
+| `ingress.yaml` | Optional NGINX ingress for the gateway |
+| `kind-config.yaml` | kind cluster with host ports 80/443 for the ingress |
+| `Dockerfile` | One generic multi-stage image build for every module |
+| `build-images.ps1` / `build-images.sh` | Build all five application images |
+
+## Prerequisites
+
+- Docker (or another container builder)
+- `kubectl` 1.27+
+- A Kubernetes cluster: Docker Desktop, minikube, kind, or a real cluster
+- A default `StorageClass`, because Redis and PostgreSQL use PVCs
+- About 3 GiB of free memory for the default requests/limits
+- Optional: an NGINX ingress controller if you want to use `ingress.yaml`
+
+The manifests request roughly 2.2 GiB of memory and cap the stack at roughly
+3.8 GiB.
+
+## Build the images
+
+From the repository root.
+
+Windows PowerShell:
+
+```powershell
+.\k8s\build-images.ps1
+```
+
+Bash:
+
+```bash
+chmod +x k8s/build-images.sh
+./k8s/build-images.sh
+```
+
+The script builds these images:
+
+```text
+springbootcloud/eureka-server:latest
+springbootcloud/api-gateway:latest
+springbootcloud/user-service:latest
+springbootcloud/order-service:latest
+springbootcloud/notification-service:latest
+```
+
+Build one image manually:
+
+```bash
+docker build -f k8s/Dockerfile \
+  --build-arg MODULE=order-service --build-arg PORT=8083 \
+  -t springbootcloud/order-service:latest .
+```
+
+The default Kubernetes manifests use `imagePullPolicy: IfNotPresent`, which
+works with images built locally on Docker Desktop.
+
+### minikube and kind
+
+The cluster cannot see images that only exist in the host Docker daemon.
+
+minikube, load each image:
+
+```bash
+minikube image load springbootcloud/eureka-server:latest
+minikube image load springbootcloud/api-gateway:latest
+minikube image load springbootcloud/user-service:latest
+minikube image load springbootcloud/order-service:latest
+minikube image load springbootcloud/notification-service:latest
+```
+
+kind, load each image:
+
+```bash
+kind load docker-image springbootcloud/eureka-server:latest
+kind load docker-image springbootcloud/api-gateway:latest
+kind load docker-image springbootcloud/user-service:latest
+kind load docker-image springbootcloud/order-service:latest
+kind load docker-image springbootcloud/notification-service:latest
+```
+
+For a real cluster, push the images to a registry and update the `images:`
+section in `k8s/kustomization.yaml`:
+
+```yaml
+images:
+  - name: springbootcloud/order-service
+    newName: registry.example.com/springbootcloud/order-service
+    newTag: "1.0.0"
+```
+
+## Deploy
+
+```bash
+kubectl apply -k k8s
+```
+
+Watch startup:
+
+```bash
+kubectl -n springbootcloud get pods -w
+```
+
+Wait for the application deployments:
+
+```bash
+kubectl -n springbootcloud wait \
+  --for=condition=available \
+  --timeout=300s \
+  deployment/eureka-server deployment/api-gateway deployment/user-service \
+  deployment/order-service deployment/notification-service
+```
+
+Check everything:
+
+```bash
+kubectl -n springbootcloud get deploy,statefulset,svc,pvc,ingress
+kubectl -n springbootcloud get pods
+```
+
+## Access the gateway
+
+With an ingress controller installed and `springbootcloud.local` in the hosts
+file, use `http://springbootcloud.local` and skip port forwarding. See
+[Ingress](#ingress) for the kind setup.
+
+Otherwise, use port forwarding:
+
+```bash
+kubectl -n springbootcloud port-forward svc/api-gateway 8080:8080
+```
+
+Then call the API through the gateway:
+
+```bash
+curl http://localhost:8080/api/users/1
+curl http://localhost:8080/api/notifications
+```
+
+Place an order (customer 7 is active; `S` maps to `PLUS`):
+
+```bash
+curl -X POST http://localhost:8080/api/orders \
+  -H "Content-Type: application/json" \
+  -d '{"items":[{"productId":"keyboard","quantity":2},{"productId":"mouse","quantity":1}]}'
+```
+
+Expected: `201 Created`. Customer `7` is `PLUS`; catalog prices (keyboard 49.99, mouse 19.50); breakdown `subtotal 119.48, discount 5.97, shipping 0, tax 9.08, total 122.59 USD`.
+
+Read the seeded catalog and cancel:
+
+```bash
+curl http://localhost:8080/api/catalog
+curl -X POST http://localhost:8080/api/orders/<orderId>/cancel -H "Content-Type: application/json" -d '{"reason":"test"}'
+```
+
+Eureka dashboard:
+
+```bash
+kubectl -n springbootcloud port-forward svc/eureka-server 8761:8761
+```
+
+Open `http://localhost:8761`.
+
+### Ingress
+
+Applying `ingress.yaml` creates a routing rule, but traffic only flows once a
+controller with `ingressClassName: nginx` is running and the host name resolves
+to it. Three checks confirm it is actually being used:
+
+```bash
+kubectl get ingressclass                       # nginx must exist
+kubectl -n springbootcloud get ingress         # ADDRESS column must be filled
+kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --tail=5
+```
+
+The controller access log should show a line ending in ` 200` with
+`[springbootcloud-api-gateway-8080]`. A request for an unknown host returns
+`404` from the controller's default backend, which is also expected.
+
+`ingress.yaml` also declares a host-less fallback rule, so
+`http://127.0.0.1/api/users/1` and `http://localhost/api/users/1` reach the
+gateway in local development. Remove that rule in a real environment and keep
+only the named host. The gateway has no route for `/`, so the root URL still
+returns 404; use one of the `/api/...` paths.
+
+#### Generic cluster or minikube
+
+Install an NGINX ingress controller first. On minikube:
+
+```bash
+minikube addons enable ingress
+```
+
+Then apply the stack and point `springbootcloud.local` at the ingress address:
+
+```bash
+kubectl apply -k k8s
+kubectl -n springbootcloud get ingress springbootcloud
+```
+
+Add the returned address to your hosts file:
+
+- Linux/macOS: `/etc/hosts`
+- Windows: `C:\Windows\System32\drivers\etc\hosts`
+
+```text
+<INGRESS-IP> springbootcloud.local
+```
+
+For minikube:
+
+```bash
+echo "$(minikube ip) springbootcloud.local" | sudo tee -a /etc/hosts
+```
+
+Then:
+
+```bash
+curl http://springbootcloud.local/api/users/1
+```
+
+#### kind
+
+k8s/kind-config.yaml creates a single-node cluster with ports 80/443
+published to the host and the `ingress-ready` label already set, which is what
+makes `http://springbootcloud.local` (no port, no tunnel) work.
+
+Check what the current node publishes:
+
+```bash
+docker port my-cluster-control-plane
+```
+
+If you see `80/tcp -> 0.0.0.0:80` and `443/tcp -> 0.0.0.0:443`, the cluster is
+ready; skip to installing the controller.
+
+**Create the cluster with published ports.** This is destructive: it deletes
+the cluster, the images loaded with `kind load`, and PVC data.
+
+```bash
+kind delete cluster --name my-cluster
+kind create cluster --name my-cluster --config k8s/kind-config.yaml
+```
+
+Install the NGINX controller. The `ingress-ready` label from the config lets
+the kind manifest schedule on the control-plane node:
+
+```bash
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/kind/deploy.yaml
+kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller
+```
+
+Build and side-load the images, then apply the stack:
+
+```bash
+./k8s/build-images.sh
+for image in eureka-server api-gateway user-service order-service notification-service; do
+  kind load docker-image --name my-cluster "springbootcloud/$image:latest"
+done
+kubectl apply -k k8s
+```
+
+Point `springbootcloud.local` at the host. In an **elevated** PowerShell:
+
+```powershell
+Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "127.0.0.1 springbootcloud.local"
+```
+
+Or on Linux/macOS:
+
+```bash
+echo "127.0.0.1 springbootcloud.local" | sudo tee -a /etc/hosts
+```
+
+Then the normal URL works:
+
+```bash
+curl http://springbootcloud.local/api/users/1
+```
+
+If you cannot edit the hosts file, `--resolve` gives the same routing without
+it:
+
+```bash
+curl --resolve springbootcloud.local:80:127.0.0.1 \
+  http://springbootcloud.local/api/users/1
+```
+
+**Cluster without published ports.** If `docker port` only shows `6443`, keep
+the cluster and tunnel the controller instead:
+
+```bash
+kubectl label node my-cluster-control-plane ingress-ready=true --overwrite
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/kind/deploy.yaml
+kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 8080:80
+```
+
+In another terminal, send both the right DNS name and port with `--resolve`:
+
+```bash
+curl --resolve springbootcloud.local:8080:127.0.0.1 \
+  http://springbootcloud.local:8080/api/users/1
+```
+
+On Windows use `curl.exe`, not `Invoke-WebRequest`. To use a browser instead,
+map `127.0.0.1 springbootcloud.local` and open
+`http://springbootcloud.local:8080` (the port is part of the URL).
+
+If you do not use ingress, delete `ingress.yaml` from the `resources:` list in
+`kustomization.yaml` or ignore it; it has no effect without a controller.
+
+## Verify discovery and load balancing
+
+Gateway replicas use Eureka and Spring Cloud LoadBalancer. Scale the user
+service:
+
+```bash
+kubectl -n springbootcloud scale deployment/user-service --replicas=4
+kubectl -n springbootcloud get pods -l app=user-service
+curl http://localhost:8080/api/users/1
+```
+
+All four user-service pods should register in Eureka. The gateway routes
+`lb://user-service` across the registered instances.
+
+## Verify the outbox in Kubernetes
+
+Inspect the Redis Stream:
+
+```bash
+kubectl -n springbootcloud exec deploy/redis -- \
+  redis-cli XRANGE orders:events - +
+```
+
+Watch consumer delivery:
+
+```bash
+kubectl -n springbootcloud logs deploy/notification-service
+```
+
+Look for `NOTIFICATION: received OrderPlaced`.
+
+Check the order-service relay:
+
+```bash
+kubectl -n springbootcloud logs deploy/order-service
+```
+
+Look for `Published outbox event`.
+
+Simulate a Redis outage:
+
+```bash
+# Redis goes away, but order-service and PostgreSQL stay up.
+kubectl -n springbootcloud scale deployment/redis --replicas=0
+
+# Place an order. Expected: still 201, because order + outbox commit locally.
+curl -X POST http://localhost:8080/api/orders \
+  -H "Content-Type: application/json" \
+  -d '{"items":[{"productId":"monitor","quantity":1,"unitPrice":199.00}]}'
+
+# Bring Redis back. The relay publishes the pending row.
+kubectl -n springbootcloud scale deployment/redis --replicas=1
+kubectl -n springbootcloud logs deploy/order-service --tail=100
+```
+
+The order service can still accept orders while Redis is down because the
+outbox row is committed to PostgreSQL in the same transaction as the order.
+Redis is only needed by the asynchronous relay.
+
+## Configuration changes
+
+All runtime configuration is in `k8s/configmap.yaml`:
+
+| Key | Value |
+|---|---|
+| `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE` | `http://eureka-server:8761/eureka/` |
+| `EUREKA_INSTANCE_PREFER_IP_ADDRESS` | `true` |
+| `REDIS_HOST` / `REDIS_PORT` | `redis` / `6379` |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/orders` |
+| `SPRING_DATASOURCE_DRIVER_CLASS_NAME` | `org.postgresql.Driver` |
+| `SPRING_DATASOURCE_USERNAME` | `orders` |
+| `SPRING_JPA_HIBERNATE_DDL_AUTO` | `update` |
+| `SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT` | PostgreSQL dialect |
+| `MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED` | `true` |
+
+The PostgreSQL password is in `k8s/secret.yaml`. Change it before using a real
+cluster.
+
+After editing configuration:
+
+```bash
+kubectl apply -k k8s
+kubectl -n springbootcloud rollout restart deploy/order-service deploy/notification-service
+```
+
+## Health probes
+
+All Java services expose Spring Boot Actuator health groups:
+
+- readiness: `/actuator/health/readiness`
+- liveness: `/actuator/health/liveness`
+- startup: `/actuator/health/liveness`, with up to 200 seconds for a slow JVM
+
+Using the groups avoids restarting a pod just because Redis is temporarily
+unavailable. That matters for `order-service`, whose outbox is designed to keep
+accepting orders while Redis is down. The startup probe prevents a slow JVM from
+being killed before Spring Boot has finished starting.
+
+PostgreSQL and Redis use their own readiness/liveness checks. Init containers
+use `pg_isready` and `redis-cli PING`, not a raw TCP check.
+
+## Scaling notes
+
+- `user-service` and `api-gateway` can be scaled freely.
+- `notification-service` can be scaled because all replicas join the same
+  Redis consumer group, but dedupe is in-memory in this demo.
+- Keep `order-service` at 1 replica unless the outbox relay claims rows with
+  `SELECT ... FOR UPDATE SKIP LOCKED` (or uses a leader election). Otherwise two
+  relays can publish the same pending row. Delivery is already at-least-once, so
+  consumers must dedupe by `eventId`.
+- PostgreSQL and Redis are single replicas here. Use managed services or
+  production-grade Helm charts for real workloads.
+
+## Troubleshooting
+
+### `ImagePullBackOff` / `ErrImageNeverPull`
+
+The cluster cannot find the image. Build it, push it to a registry, or load it
+into minikube/kind as described above.
+
+### PVCs stay `Pending`
+
+Your cluster has no default `StorageClass`. Install one or set
+`storageClassName` in `redis.yaml` and `postgres.yaml`.
+
+### Eureka shows no instances
+
+```bash
+kubectl -n springbootcloud logs deploy/eureka-server
+kubectl -n springbootcloud logs deploy/user-service
+kubectl -n springbootcloud exec deploy/user-service -- \
+  printenv EUREKA_CLIENT_SERVICEURL_DEFAULTZONE
+```
+
+Check that `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE` points at
+`http://eureka-server:8761/eureka/`.
+
+### Gateway returns `503`
+
+Eureka may not have registered the target yet, or the target pod is not ready:
+
+```bash
+kubectl -n springbootcloud get pods
+kubectl -n springbootcloud logs deploy/api-gateway
+kubectl -n springbootcloud get endpoints user-service order-service notification-service
+```
+
+### Order service cannot connect to PostgreSQL
+
+```bash
+kubectl -n springbootcloud get statefulset,pod -l app=postgres
+kubectl -n springbootcloud logs postgres-0
+kubectl -n springbootcloud get secret springbootcloud-secret -o yaml
+```
+
+The image includes the PostgreSQL JDBC driver, and the ConfigMap supplies
+`SPRING_DATASOURCE_*`.
+
+### Probe returns 404
+
+The image was probably built from an older jar without Actuator. Rebuild the
+image. Eureka now includes Actuator, and probes are enabled by the ConfigMap.
+
+### Ingress returns 404
+
+Check that an ingress controller exists, that `ingressClassName: nginx` matches
+it, and that `springbootcloud.local` resolves to the ingress address. Without a
+controller the ingress `ADDRESS` stays empty and the rule is inert; use
+`kubectl port-forward` instead, or follow the kind instructions above.
+
+A 404 from the controller's default backend usually means the request's `Host`
+header does not match `springbootcloud.local` — for example `curl 127.0.0.1`
+without `--resolve` or a `Host:` header. Confirm the controller received the
+request in its access log before changing the application.
+
+### 503 from the gateway right after startup
+
+A `503 Service Unavailable` on the first request after a cold start is usually a
+registry refresh race, not a crash. `order-service` can take ~90 seconds to
+start, and the gateway fetches the Eureka registry every 30 seconds, so there is
+a short window where the service is ready but the gateway has not seen it yet.
+Check the registry, then retry:
+
+```bash
+kubectl -n springbootcloud port-forward svc/eureka-server 18761:8761
+curl -H "Accept: application/json" http://127.0.0.1:18761/eureka/apps
+```
+
+Use a local port other than 8761 if a local development Eureka is already
+running on the host.
+
+## Cleanup
+
+```bash
+kubectl delete -k k8s
+```
+
+This deletes the namespace and its PVCs. PostgreSQL and Redis data will be lost.
+
+## Production checklist
+
+- [ ] Replace the demo Secret with a real secret manager or sealed secret.
+- [ ] Push versioned images and pin them in `kustomization.yaml`.
+- [ ] Move PostgreSQL and Redis to managed services or HA charts.
+- [ ] Replace `ddl-auto: update` with Flyway or Liquibase migrations.
+- [ ] Make the outbox relay safe for multiple replicas.
+- [ ] Persist consumer dedupe keys.
+- [ ] Run Eureka with 2+ replicas or switch to Kubernetes-native discovery.
+- [ ] Add NetworkPolicies, PodDisruptionBudgets, and HorizontalPodAutoscalers.
+- [ ] Add TLS to the ingress.

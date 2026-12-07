@@ -1,0 +1,292 @@
+# Local Keycloak (demo OIDC provider)
+
+Demo-only OIDC provider for this repository. It is **not** production
+configuration: in-memory database, HTTP (no TLS), demo passwords.
+
+Everything is declarative:
+
+| File | Purpose |
+|---|---|
+| `sbc-realm.json` | Realm `sbc`: clients, scopes, mappers, demo users, registration, `loginTheme` |
+| `keycloak.yaml` | Namespace, admin Secret, Deployment, Service, theme mount |
+| `ingress.yaml` | Exposes Keycloak at `auth.springbootcloud.local` |
+| `themes/sbc/` | Custom login theme (`login.ftl` + CSS) |
+| `kustomization.yaml` | Applies the above + realm/theme ConfigMaps |
+
+Keycloak runs with `start-dev --import-realm`. On every start it imports
+`sbc-realm.json`, so an in-memory restart **recreates the realm automatically**.
+
+---
+
+## 1. Apply
+
+```powershell
+kubectl apply -k keycloak
+kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+```
+
+Logs should contain:
+
+```text
+Realm 'sbc' imported
+Import finished successfully
+```
+
+## 2. What gets created
+
+| Item | Value |
+|---|---|
+| Realm | `sbc` |
+| Public issuer | `http://auth.springbootcloud.local/realms/sbc` |
+| In-cluster JWKS | `http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs` |
+| Ingress host | `auth.springbootcloud.local` (nginx, port 80) |
+| Client | `springbootcloud` (public SPA: Authorization Code + PKCE; direct access grants on for tests) |
+| Client | `springbootcloud-bff` (confidential, Authorization Code; optional redirect BFF, not used by the SPA) |
+| Audience | `springbootcloud` (audience mapper) |
+| Scopes (default) | `orders.read`, `orders.write`, `orders.cancel`, `catalog.read`, `customer.read` |
+| Scopes (optional) | `orders.admin`, `users.read`, `notifications.read`, `offline_access` |
+| User | `alice` / `password`, `customer_id=7`, realm role `ADMIN` |
+| User | `bob` / `password`, `customer_id=8`, no admin role (used for 403 tests) |
+| Self-registration | Enabled, login with email or username, no email verification |
+| Login page | Custom theme `sbc` (`themes/sbc`), replaces Keycloak's default login page |
+| `customer_id` claim | user attribute + user-attribute mapper, JSON type `long` |
+| Admin (master) | `myadmin` / `CHANGE-ME-STRONG` (bootstrap env on each start) |
+
+Default scopes are attached to every token automatically. Optional scopes must
+be requested explicitly (`scope=... orders.admin`), which is how alice gets
+admin access while bob does not. Enforcement is then done by the services'
+`@PreAuthorize` rules; the demo shows both `403` (missing scope) and object-level
+ownership `403`.
+
+Only `auth.springbootcloud.local` is browser-facing. Pods validate the token
+`iss` against `OIDC_ISSUER_URI` (the public issuer) but fetch signing keys from
+the in-cluster Service via `OIDC_JWKS_URI`, so they never need to resolve the
+public name. `k8s/configmap.yaml` sets both plus `OIDC_AUDIENCE=springbootcloud`.
+
+Users created through the registration page have **no `customer_id`
+attribute**; `sub` is a UUID. The gateway provisions a stable numeric
+customer id on first API request (user-service `sub` → id mapping) and forwards
+it as an internal header. Demo users 7/8 keep their explicit attribute.
+
+## 3. Reach Keycloak and the gateway
+
+Both are exposed through the nginx Ingress on port 80 (no port-forward needed).
+Add the Keycloak host to `C:\Windows\System32\drivers\etc\hosts` as
+Administrator:
+
+```text
+127.0.0.1 auth.springbootcloud.local
+```
+
+`127.0.0.1` is intentional: the hosts file may resolve `localhost` to `::1`
+(IPv6), where the ingress is not listening. The gateway is reachable directly at
+`http://127.0.0.1/` because its Ingress also has a host-less rule. The SPA uses
+`window.location.origin + '/'` as its redirect URI, and all three origins
+(`http://127.0.0.1/`, `http://localhost/`, `http://springbootcloud.local/`) are
+registered on the `springbootcloud` client, so only the Keycloak host needs a
+hosts entry.
+
+If you cannot edit the hosts file, use curl's `--resolve` for scripted checks:
+
+```powershell
+$resolve = 'auth.springbootcloud.local:80:127.0.0.1'
+curl.exe -s --resolve $resolve http://auth.springbootcloud.local/realms/sbc/.well-known/openid-configuration
+```
+
+### 3a. Browser SPA login (Authorization Code + PKCE) and self-registration
+
+1. Open `http://127.0.0.1/` (or `http://springbootcloud.local/`)
+2. Click **Sign in with Keycloak** or **Create account**
+3. You are redirected to Keycloak, then back to `/` with an authorization code;
+   the SPA exchanges it (PKCE, public client, no secret) for tokens
+4. Tokens stay in that browser tab (`sessionStorage`) and are sent as
+   `Authorization: Bearer` to the same-origin gateway; the SPA refreshes them
+   shortly before they expire
+5. The page can call `GET /api/catalog` and `POST /api/orders`
+
+This is real Keycloak SSO: other apps in realm `sbc` reuse the Keycloak session,
+and **Sign out** uses RP-initiated logout (the `id_token_hint` ends the Keycloak
+session too).
+
+Registration is enabled in the realm, so a new user can sign up, is logged in
+immediately, and gets a numeric customer id on first order (no admin step).
+
+### 3b. Bearer token (API clients and tests)
+
+Request an access token from the public issuer (PowerShell-safe):
+
+```powershell
+$body = @{
+  grant_type = 'password'
+  client_id  = 'springbootcloud'
+  username   = 'alice'
+  password   = 'password'
+  scope      = 'openid orders.read orders.write orders.cancel orders.admin catalog.read customer.read users.read notifications.read'
+}
+$resp  = curl.exe -sS --resolve 'auth.springbootcloud.local:80:127.0.0.1' -X POST `
+  http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token `
+  -H 'Content-Type: application/x-www-form-urlencoded' `
+  --data-urlencode "grant_type=$($body.grant_type)" `
+  --data-urlencode "client_id=$($body.client_id)" `
+  --data-urlencode "username=$($body.username)" `
+  --data-urlencode "password=$($body.password)" `
+  --data-urlencode "scope=$($body.scope)" | ConvertFrom-Json
+$token = $resp.access_token
+```
+
+Write the JSON body to a file — do **not** inline `'{"items":...}'` in PowerShell,
+the inner quotes get stripped and the server returns `JSON parse error: Unexpected
+character ('i' ...)`:
+
+```powershell
+Set-Content "$env:TEMP\order.json" '{"items":[{"productId":"keyboard","quantity":2},{"productId":"mouse","quantity":1}]}' -NoNewline -Encoding ascii
+
+curl.exe -sS --noproxy '*' -X POST http://127.0.0.1/api/orders `
+  -H "Authorization: Bearer $token" `
+  -H 'Content-Type: application/json' `
+  --data-binary "@$env:TEMP\order.json"
+
+curl.exe -sS --noproxy '*' http://127.0.0.1/api/orders -H "Authorization: Bearer $token"
+curl.exe -sS --noproxy '*' http://127.0.0.1/api/catalog -H "Authorization: Bearer $token"
+```
+
+No `customerId` in the body. order-service takes `CustomerId` from the JWT
+(`customer_id=7`) or from the gateway-provisioned header for self-registered users.
+
+Expected: `401` without the token, `201` on create, `200` on read/cancel,
+catalog returns the six seeded products.
+
+For the full matrix (401/403/404/409, object-level ownership with `bob`,
+outbox/consumer checks) see [TESTING.md section 8](../TESTING.md#8-secured-end-to-end-keycloak--jwt-kind).
+
+### 3c. Custom login page (theme `sbc`)
+
+The default Keycloak login page is replaced by a custom theme. It is still a
+normal Keycloak Freemarker login page — same `url.loginAction` form POST, CSRF
+token, `credentialId`, `rememberMe`, `messagesPerField` errors and
+registration/reset links — so the OIDC Authorization Code flow is unchanged.
+
+| Path | Purpose |
+|---|---|
+| `themes/sbc/login/theme.properties` | `parent=keycloak.v2`, loads `css/sbc.css` |
+| `themes/sbc/login/login.ftl` | The new page (brand panel + sign-in card) |
+| `themes/sbc/login/resources/css/sbc.css` | Styling, responsive layout, dark mode |
+
+How it is wired:
+
+- `kustomization.yaml` generates ConfigMap `keycloak-theme` from those files.
+- `keycloak.yaml` mounts it at `/opt/keycloak/themes/sbc` with an `items` map
+  (`theme.properties` → `login/theme.properties`, `login.ftl` →
+  `login/login.ftl`, `sbc.css` → `login/resources/css/sbc.css`).
+- `sbc-realm.json` sets `"loginTheme": "sbc"` and `"displayName":
+  "SpringBootCloud"`.
+
+Only `login.ftl` is overridden. Registration, forgot-password and OTP pages still
+come from the parent `keycloak.v2` theme, so they keep working (and inherit the
+shared dark page background from `sbc.css`).
+
+To change the page:
+
+```powershell
+# edit keycloak/themes/sbc/login/*
+kubectl apply -k keycloak
+kubectl -n keycloak rollout restart deploy/keycloak
+kubectl -n keycloak rollout status deploy/keycloak --timeout=300s
+```
+
+A restart is required because Keycloak caches compiled themes.
+
+## 4. Verify the token claims
+
+```powershell
+$t = $token.Split('.')[1].Replace('-','+').Replace('_','/')
+switch ($t.Length % 4) { 2 { $t += '==' } 3 { $t += '=' } }
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t)) | ConvertFrom-Json |
+  Select-Object iss, aud, azp, customer_id, scope, @{n='roles';e={$_.realm_access.roles}}
+```
+
+Required: `iss` = `http://auth.springbootcloud.local/realms/sbc`, `aud` contains
+`springbootcloud`, `customer_id` = `7`, `scope` contains
+`orders.write customer.read`, `roles` contains `ADMIN`.
+
+## 5. Admin UI (optional)
+
+The console is exposed through the Keycloak Ingress. With the hosts entry from
+section 3, open:
+
+```text
+http://auth.springbootcloud.local/admin/master/console/
+```
+
+Log in as `myadmin` / `CHANGE-ME-STRONG`. No port-forward is needed.
+
+If the browser cannot resolve `auth.springbootcloud.local`, use the CLI below.
+
+CLI configuration (no console needed):
+
+```powershell
+kubectl -n keycloak exec deploy/keycloak -- /opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user myadmin --password CHANGE-ME-STRONG
+kubectl -n keycloak exec deploy/keycloak -- /opt/keycloak/bin/kcadm.sh get realms -r sbc
+kubectl -n keycloak exec deploy/keycloak -- /opt/keycloak/bin/kcadm.sh get clients -r sbc -q clientId=springbootcloud
+```
+
+## 6. Change the realm
+
+`start-dev` keeps everything in memory. **Changes made in the console or with
+`kcadm` are lost when the pod restarts.** Edit `sbc-realm.json` instead, then:
+
+```powershell
+kubectl apply -k keycloak
+kubectl -n keycloak rollout restart deployment/keycloak
+kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+```
+
+## 7. Redeploy the applications after a Keycloak change
+
+`OIDC_*` comes from `k8s/configmap.yaml`; changing it requires a pod restart:
+
+```powershell
+kubectl apply -k k8s
+kubectl -n springbootcloud rollout restart `
+  deployment/api-gateway deployment/order-service `
+  deployment/user-service deployment/notification-service
+kubectl -n springbootcloud rollout status deployment/order-service --timeout=300s
+```
+
+The images must be built with the OIDC code (see `k8s/build-images.ps1`):
+
+```powershell
+docker build -f k8s/Dockerfile --build-arg MODULE=api-gateway --build-arg PORT=8080 -t springbootcloud/api-gateway:latest .
+kind load docker-image --name my-cluster springbootcloud/api-gateway:latest
+```
+
+## 8. Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `401` with a valid-looking token | `iss` mismatch. Token `iss` must equal `OIDC_ISSUER_URI` exactly: `http://auth.springbootcloud.local/realms/sbc`. |
+| Pods log `connection refused` fetching JWKS | `OIDC_JWKS_URI` must use the in-cluster Service and port `:8080`. |
+| `Realm does not exist` | Keycloak restarted before the import was mounted. `kubectl apply -k keycloak`, then `rollout status`. |
+| Browser returns from Keycloak with `redirect_uri` error | Add the SPA origin (`http://127.0.0.1/`, `http://localhost/`, `http://springbootcloud.local/`) to the `springbootcloud` client's Valid Redirect URIs and Web Origins (`+` derives both from the redirect URIs). |
+| `Login state mismatch` after the redirect | The PKCE `state`/`verifier` in `sessionStorage` was lost (different tab, storage cleared, or the page was reloaded in a fresh context). Start sign-in again. |
+| Token endpoint blocked by CORS | The SPA origin must be allowed by the client's Web Origins; `+` covers the registered redirect origins. |
+| Redirect to `auth.springbootcloud.local` fails to resolve | Add `127.0.0.1 auth.springbootcloud.local` to the hosts file. |
+| `500` on the Keycloak login page | Theme error. `kubectl -n keycloak logs deploy/keycloak` shows the FreeMarker line. Fix `themes/sbc/login/login.ftl` (no `?html` built-in), then `apply -k keycloak` and restart Keycloak. |
+| Self-registered user gets `403 JWT must contain numeric sub or customer_id claim` | Old `api-gateway`/`order-service` image; rebuild and roll out. |
+| Self-registered order fails with `customer … not found` | Old `user-service` image still rejecting id > 1000; rebuild and roll out. |
+| `500`/`504` for ~60–90s after restarting order-service | Gateway load-balancer still holds the old pod IP until Eureka evicts it. Wait, then retry. |
+| `customerId must be positive` | Old order-service image. Rebuild/load/restart order-service. |
+| `JSON parse error: Unexpected character ('i' ...)` | PowerShell stripped quotes; send the body with `--data-binary "@file"`. |
+
+## 9. Production
+
+Replace all of this with a real IdP. Minimum for self-hosted Keycloak:
+`start` (not `start-dev`), PostgreSQL + PVC/backups, TLS, `KC_HOSTNAME` on a real
+DNS name, confidential clients + PKCE, no direct access grants, short token
+lifetimes, brute-force protection, and secrets from a secret manager.
+
+For the optional redirect BFF, replace the in-memory HTTP session with Spring
+Session + Redis (or sticky sessions with a shared session store), keep the client
+secret out of git, enable CSRF, and set `SameSite`/`Secure` cookies behind HTTPS.
+For the SPA, keep tokens in memory rather than `sessionStorage`/`localStorage`,
+add a strict CSP, and prefer short access-token lifetimes with refresh rotation.

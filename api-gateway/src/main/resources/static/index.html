@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SpringBootCloud</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet">
+    <style>
+      :root { --ink:#111827; --muted:#6b7280; --line:#e5e7eb; --accent:#4f46e5; --danger:#dc2626; --ok:#059669; }
+      * { box-sizing:border-box; }
+      body { margin:0; font-family:'DM Sans',system-ui,-apple-system,sans-serif; color:var(--ink); background:#f3f5f9; min-height:100vh; }
+      .auth-page { min-height:100vh; display:grid; place-items:center; padding:28px 16px;
+        background: radial-gradient(1100px 520px at 10% -10%, #2b4cb3 0%, transparent 60%),
+          radial-gradient(800px 420px at 100% 0%, #6d28d9 0%, transparent 55%),
+          linear-gradient(160deg, #0b1020 0%, #121a33 100%); }
+      .auth-card { width:100%; max-width:980px; display:grid; grid-template-columns:1.05fr 1fr; background:#fff; border-radius:24px; overflow:hidden; box-shadow:0 30px 80px -20px rgba(2,6,23,.6); }
+      .brand { padding:44px 40px; color:#fff; background:linear-gradient(160deg,#1d4ed8 0%,#4f46e5 52%,#7c3aed 100%); }
+      .brand-mark { display:flex; align-items:center; gap:12px; font-weight:700; font-size:16px; }
+      .mark { width:38px; height:38px; border-radius:11px; display:grid; place-items:center; background:#fff; color:#4f46e5; font-weight:800; font-size:20px; }
+      .brand h1 { margin:54px 0 14px; font-size:32px; line-height:1.18; letter-spacing:-.02em; }
+      .brand p { margin:0; color:rgba(255,255,255,.84); max-width:36ch; line-height:1.6; font-size:14.5px; }
+      .points { list-style:none; margin:30px 0 0; padding:0; display:grid; gap:12px; font-size:14px; }
+      .points li { display:flex; align-items:center; gap:10px; color:rgba(255,255,255,.94); }
+      .dot { width:8px; height:8px; border-radius:50%; background:#a5f3fc; box-shadow:0 0 0 4px rgba(165,243,252,.18); flex:none; }
+      .panel { padding:44px 42px 34px; display:flex; flex-direction:column; justify-content:center; }
+      .panel h2 { margin:0; font-size:26px; letter-spacing:-.02em; }
+      .sub { margin:8px 0 22px; color:var(--muted); font-size:14.5px; line-height:1.6; }
+      .btn { height:48px; border:0; border-radius:12px; font:inherit; font-size:15px; font-weight:650; color:#fff; cursor:pointer; width:100%;
+        background:linear-gradient(120deg,#2563eb,#4f46e5 60%,#7c3aed); box-shadow:0 10px 22px -10px rgba(79,70,229,.75); }
+      .btn:hover { filter:brightness(1.04); }
+      .btn.secondary { background:#fff; color:var(--ink); border:1px solid #d1d5db; box-shadow:none; margin-top:10px; }
+      .btn.secondary:hover { background:#f9fafb; }
+      .msg { padding:12px 14px; border-radius:12px; font-size:13.5px; line-height:1.45; margin-bottom:16px; }
+      .msg.error { color:var(--danger); background:#fef2f2; border:1px solid #fecaca; }
+      .msg.info { color:#1e40af; background:#eff6ff; border:1px solid #bfdbfe; }
+      .foot { margin-top:24px; font-size:11.5px; color:#94a3b8; text-align:center; line-height:1.6; }
+      .app { max-width:1100px; margin:0 auto; padding:24px 20px 40px; }
+      .topbar { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:24px; flex-wrap:wrap; }
+      .topbar-left { display:flex; align-items:center; gap:12px; }
+      .app-title { font-size:20px; font-weight:750; letter-spacing:-.01em; }
+      .pill { font-size:12px; color:#4338ca; background:#eef2ff; padding:5px 10px; border-radius:999px; font-weight:600; }
+      .userbox { display:flex; align-items:center; gap:14px; font-size:14px; color:#374151; }
+      .ghost { background:transparent; border:1px solid #d1d5db; color:#374151; padding:9px 14px; border-radius:10px; font:inherit; font-size:13.5px; font-weight:600; cursor:pointer; }
+      .ghost:hover { background:#f9fafb; }
+      .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+      .card { background:#fff; border:1px solid #e5e7eb; border-radius:16px; padding:22px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+      .card h3 { margin:0 0 6px; font-size:16px; }
+      .card p.hint { margin:0 0 18px; color:var(--muted); font-size:13.5px; line-height:1.5; }
+      .actions { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+      .primary { background:var(--accent); color:#fff; border:0; padding:10px 16px; border-radius:10px; font:inherit; font-size:13.5px; font-weight:600; cursor:pointer; }
+      .primary:hover { background:#4338ca; }
+      .primary:disabled, .ghost:disabled { opacity:.6; cursor:progress; }
+      pre.out { margin:0; background:#0f172a; color:#e2e8f0; padding:16px; border-radius:12px; overflow:auto; font-size:12.5px; line-height:1.6; min-height:140px; max-height:420px; white-space:pre-wrap; word-break:break-word; }
+      .status { font-size:13px; font-weight:600; margin-bottom:10px; min-height:20px; }
+      .status.ok { color:var(--ok); } .status.bad { color:var(--danger); }
+      .banner { margin-bottom:20px; padding:14px 16px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:12px; font-size:13.5px; line-height:1.5; }
+      @media (max-width:860px) { .auth-card{grid-template-columns:1fr;max-width:460px;} .brand{display:none;} .panel{padding:34px 26px 28px;} .grid{grid-template-columns:1fr;} }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module">
+      import React, { useState, useEffect } from 'https://esm.sh/react@18';
+      import { createRoot } from 'https://esm.sh/react-dom@18/client';
+
+      const e = React.createElement;
+
+      // Public SPA client: Authorization Code + PKCE, no client secret.
+      const CONFIG = {
+        authority: 'http://auth.springbootcloud.local/realms/sbc',
+        clientId: 'springbootcloud',
+        redirectUri: window.location.origin + '/',
+        // `profile`/`email` are not defined client scopes in this demo realm; the
+        // `springbootcloud` client has mappers that put preferred_username/name
+        // in the tokens, so we only request scopes that actually exist.
+        scope: 'openid orders.read orders.write orders.cancel catalog.read customer.read',
+      };
+      const TOKEN_URI = CONFIG.authority + '/protocol/openid-connect/token';
+
+      // --- PKCE helpers ---
+      const enc = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const rand = (n = 32) => { const a = new Uint8Array(n); crypto.getRandomValues(a); return enc(a); };
+      async function sha256(s) { return enc(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))); }
+      function parseJwt(token) {
+        try {
+          const part = token.split('.')[1];
+          const padded = part + '='.repeat((4 - (part.length % 4)) % 4);
+          const bytes = Uint8Array.from(atob(padded.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+          return JSON.parse(new TextDecoder().decode(bytes));
+        } catch { return {}; }
+      }
+
+      const STORE = {
+        get() { try { return JSON.parse(sessionStorage.getItem('oidc') || 'null'); } catch { return null; } },
+        set(v) { sessionStorage.setItem('oidc', JSON.stringify(v)); },
+        clear() { sessionStorage.removeItem('oidc'); sessionStorage.removeItem('oidc_tx'); },
+      };
+
+      async function startLogin({ registration = false } = {}) {
+        const state = rand(16);
+        const verifier = rand(32);
+        const challenge = await sha256(verifier);
+        sessionStorage.setItem('oidc_tx', JSON.stringify({ state, verifier }));
+        const params = new URLSearchParams({
+          response_type: 'code', client_id: CONFIG.clientId, redirect_uri: CONFIG.redirectUri,
+          scope: CONFIG.scope, state, code_challenge: challenge, code_challenge_method: 'S256',
+        });
+        const path = registration ? '/protocol/openid-connect/registrations' : '/protocol/openid-connect/auth';
+        window.location.assign(CONFIG.authority + path + '?' + params.toString());
+      }
+
+      async function completeLogin() {
+        const url = new URL(window.location.href);
+        const code = url.searchParams.get('code');
+        const state = url.searchParams.get('state');
+        const error = url.searchParams.get('error');
+        if (error) {
+          const desc = url.searchParams.get('error_description') || error;
+          window.history.replaceState({}, '', CONFIG.redirectUri);
+          throw new Error(desc);
+        }
+        if (!code) return null;
+        const tx = JSON.parse(sessionStorage.getItem('oidc_tx') || 'null');
+        window.history.replaceState({}, '', CONFIG.redirectUri);
+        if (!tx || tx.state !== state) throw new Error('Login state mismatch. Please try again.');
+        const body = new URLSearchParams({
+          grant_type: 'authorization_code', client_id: CONFIG.clientId, code,
+          redirect_uri: CONFIG.redirectUri, code_verifier: tx.verifier,
+        });
+        const res = await fetch(TOKEN_URI, {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error_description || data.error || 'Token exchange failed');
+        sessionStorage.removeItem('oidc_tx');
+        const session = { ...data, claims: parseJwt(data.access_token) };
+        STORE.set(session);
+        return session;
+      }
+
+      async function refreshSession(session) {
+        if (!session || !session.refresh_token) throw new Error('No refresh token');
+        const body = new URLSearchParams({
+          grant_type: 'refresh_token', client_id: CONFIG.clientId, refresh_token: session.refresh_token,
+        });
+        const res = await fetch(TOKEN_URI, {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error_description || data.error || 'Token refresh failed');
+        const merged = { ...session, ...data, claims: parseJwt(data.access_token) };
+        STORE.set(merged);
+        return merged;
+      }
+
+      function expiresAt(session) {
+        const exp = session && session.claims && session.claims.exp;
+        return exp ? exp * 1000 : 0;
+      }
+      function needsRefresh(session) {
+        return !session || expiresAt(session) - Date.now() < 30000;
+      }
+
+      function logout(session) {
+        const idToken = session && session.id_token;
+        STORE.clear();
+        const params = new URLSearchParams({ post_logout_redirect_uri: CONFIG.redirectUri, client_id: CONFIG.clientId });
+        if (idToken) params.set('id_token_hint', idToken);
+        window.location.assign(CONFIG.authority + '/protocol/openid-connect/logout?' + params.toString());
+      }
+
+      async function api(path, options = {}, token) {
+        const res = await fetch(path, {
+          ...options,
+          headers: { 'Content-Type': 'application/json', ...(options.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+        });
+        const text = await res.text();
+        let data; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        return { ok: res.ok, status: res.status, data };
+      }
+
+      // Refresh shortly before expiry and once on a 401, then retry. If the
+      // refresh fails (revoked/rotated Keycloak keys after a restart), drop the
+      // session so the user sees the sign-in page instead of silent 401s.
+      async function callApi(session, setSession, path, options, retried = false) {
+        let s = session;
+        if (needsRefresh(s)) {
+          try { s = await refreshSession(s); setSession(s); } catch { /* fall through */ }
+        }
+        const r = await api(path, options, s.access_token);
+        if (r.status === 401 && !retried) {
+          if (s.refresh_token) {
+            try {
+              s = await refreshSession(s);
+              setSession(s);
+              return await callApi(s, setSession, path, options, true);
+            } catch { /* token really expired */ }
+          }
+          setSession(null);
+        }
+        return r;
+      }
+
+      function AuthPage({ error }) {
+        return e('div', { className: 'auth-page' },
+          e('div', { className: 'auth-card' },
+            e('aside', { className: 'brand' },
+              e('div', { className: 'brand-mark' }, e('span', { className: 'mark' }, 'S'), e('span', null, 'SpringBootCloud')),
+              e('h1', null, 'One account.', e('br'), 'All your orders.'),
+              e('p', null, 'Sign in with Keycloak using Authorization Code + PKCE. Your password stays with Keycloak - this app only receives tokens.'),
+              e('ul', { className: 'points' },
+                ['Real SSO (Keycloak session)', 'Authorization Code + PKCE', 'Object-level order authorization'].map(t =>
+                  e('li', { key: t }, e('span', { className: 'dot' }), t)))
+            ),
+            e('div', { className: 'panel' },
+              e('h2', null, 'Welcome'),
+              e('p', { className: 'sub' }, 'Sign in or create an account. You will be redirected to Keycloak and returned here.'),
+              error && e('div', { className: 'msg error' }, error),
+              e('button', { className: 'btn', onClick: () => startLogin() }, 'Sign in with Keycloak'),
+              e('button', { className: 'btn secondary', onClick: () => startLogin({ registration: true }) }, 'Create account'),
+              e('div', { className: 'foot' }, 'Option 2: React SPA + OIDC Authorization Code + PKCE. Tokens live in this browser tab and are sent as Bearer to the API gateway.')
+            )
+          )
+        );
+      }
+
+      function AppPage({ session, setSession, onLogout }) {
+        const [status, setStatus] = useState({ text: '', ok: true });
+        const [out, setOut] = useState('No request yet.');
+        const [busy, setBusy] = useState(false);
+        const claims = session.claims || {};
+        const name = claims.preferred_username || claims.name || claims.sub || 'user';
+        const minutesLeft = Math.max(0, Math.round((expiresAt(session) - Date.now()) / 60000));
+
+        async function run(label, fn) {
+          setBusy(true);
+          try {
+            const r = await fn();
+            setStatus({ text: label + ' -> HTTP ' + r.status, ok: r.ok });
+            setOut(typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2));
+          } catch (err) {
+            setStatus({ text: label + ' -> network error', ok: false });
+            setOut(String(err));
+          } finally { setBusy(false); }
+        }
+        const loadCatalog = () => run('GET /api/catalog', () => callApi(session, setSession, '/api/catalog'));
+        const placeOrder = () => run('POST /api/orders', async () => {
+          const created = await callApi(session, setSession, '/api/orders', {
+            method: 'POST', body: JSON.stringify({ items: [{ productId: 'keyboard', quantity: 2 }, { productId: 'mouse', quantity: 1 }] }),
+          });
+          if (!created.ok) return created;
+          const order = created.data;
+          const fetched = await callApi(session, setSession, '/api/orders/' + order.orderId);
+          return { ...fetched, data: { created: order, order: fetched.data } };
+        });
+        const listOrders = () => run('GET /api/orders', () => callApi(session, setSession, '/api/orders'));
+
+        return e('div', { className: 'app' },
+          e('div', { className: 'topbar' },
+            e('div', { className: 'topbar-left' },
+              e('span', { className: 'mark', style: { width: 34, height: 34, fontSize: 17 } }, 'S'),
+              e('span', { className: 'app-title' }, 'SpringBootCloud'),
+              e('span', { className: 'pill' }, 'PKCE / Bearer')
+            ),
+            e('div', { className: 'userbox' },
+              e('span', null, 'Signed in as ', e('strong', null, name)),
+              e('span', { style: { color: '#94a3b8', fontSize: 12 } }, 'token ~' + minutesLeft + 'm'),
+              e('button', { className: 'ghost', onClick: () => onLogout(session), disabled: busy }, 'Sign out')
+            )
+          ),
+          e('div', { className: 'banner' },
+            'This React SPA uses OIDC Authorization Code + PKCE with Keycloak (real SSO). The access token is held in this browser tab and sent as a Bearer token to the API gateway; tokens refresh automatically before expiry.'),
+          e('div', { className: 'grid' },
+            e('div', { className: 'card' },
+              e('h3', null, 'Orders'),
+              e('p', { className: 'hint' }, 'Create an order, then read it back. The customer id comes from the token / JIT provisioning - never from the client.'),
+              e('div', { className: 'actions' },
+                e('button', { className: 'primary', onClick: placeOrder, disabled: busy }, 'Place order'),
+                e('button', { className: 'ghost', onClick: listOrders, disabled: busy }, 'List orders (admin)')
+              ),
+              e('div', { className: 'status ' + (status.ok ? 'ok' : 'bad') }, status.text),
+              e('pre', { className: 'out' }, out)
+            ),
+            e('div', { className: 'card' },
+              e('h3', null, 'Catalog'),
+              e('p', { className: 'hint' }, 'Read the product catalog through the gateway.'),
+              e('div', { className: 'actions' },
+                e('button', { className: 'primary', onClick: loadCatalog, disabled: busy }, 'Load catalog')
+              ),
+              e('p', { className: 'hint', style: { marginTop: 8 } }, 'SSO: open another app in this realm and you can reuse the Keycloak session. Sign out ends the Keycloak session too.')
+            )
+          )
+        );
+      }
+
+      function Root() {
+        const [session, setSession] = useState(null);
+        const [loading, setLoading] = useState(true);
+        const [error, setError] = useState(null);
+        useEffect(() => {
+          (async () => {
+            try {
+              const completed = await completeLogin();
+              if (completed) { setSession(completed); return; }
+              const existing = STORE.get();
+              if (existing && existing.access_token) {
+                if (needsRefresh(existing) && existing.refresh_token) {
+                  try { setSession(await refreshSession(existing)); }
+                  catch { STORE.clear(); }
+                } else if (expiresAt(existing) > Date.now()) {
+                  setSession(existing);
+                } else {
+                  STORE.clear();
+                }
+              }
+            } catch (err) { setError(err.message || String(err)); }
+            finally { setLoading(false); }
+          })();
+        }, []);
+        if (loading) return e('div', { style: { padding: 40, fontFamily: 'system-ui', color: '#6b7280' } }, 'Loading...');
+        if (!session) return e(AuthPage, { error });
+        return e(AppPage, { session, setSession, onLogout: logout });
+      }
+
+      createRoot(document.getElementById('root')).render(e(Root));
+    </script>
+  </body>
+</html>

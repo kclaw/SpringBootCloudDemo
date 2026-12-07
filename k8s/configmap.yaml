@@ -1,0 +1,34 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: springbootcloud-config
+  namespace: springbootcloud
+data:
+  EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
+  SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+  SPRING_DATASOURCE_USERNAME: orders
+  SPRING_JPA_HIBERNATE_DDL_AUTO: update
+  SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: org.hibernate.dialect.PostgreSQLDialect
+  # Browser-facing issuer. Must match the `iss` claim exactly. Browsers reach
+  # it through the Keycloak Ingress (hosts entry auth.springbootcloud.local).
+  OIDC_ISSUER_URI: http://auth.springbootcloud.local/realms/sbc
+  # Server-side JWKS fetch stays in-cluster: pods do not need to resolve the
+  # public name, and the token `iss` is still validated against OIDC_ISSUER_URI.
+  OIDC_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
+  OIDC_AUDIENCE: springbootcloud
+  # Optional redirect BFF (Authorization Code) on the gateway. The React SPA is
+  # the active path (public client + PKCE), but these keep `oauth2Login`
+  # available if you switch back. authorization-uri is browser-facing; the
+  # token/jwks/userinfo endpoints are server-side and use the in-cluster name.
+  OIDC_BFF_CLIENT_ID: springbootcloud-bff
+  OIDC_BFF_AUTH_URI: http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/auth
+  OIDC_BFF_TOKEN_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/token
+  OIDC_BFF_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
+  OIDC_BFF_USERINFO_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/userinfo
+  # JIT customer provisioning endpoint on user-service (in-cluster only).
+  USER_SERVICE_URL: http://user-service

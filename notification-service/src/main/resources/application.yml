@@ -1,0 +1,35 @@
+server:
+  port: 8084
+
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI:https://idp.example.com/realms/sbc}
+          jwk-set-uri: ${OIDC_JWKS_URI:https://idp.example.com/realms/sbc/protocol/openid-connect/certs}
+          audiences: ${OIDC_AUDIENCE:springbootcloud}
+  application:
+    name: notification-service
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+  instance:
+    prefer-ip-address: true
+
+outbox:
+  stream: orders:events
+  group: notification-group
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
