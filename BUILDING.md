@@ -21,7 +21,7 @@ This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce micr
 ```text
 Browser (React SPA, PKCE)
   -> http://127.0.0.1/                  (nginx ingress -> api-gateway)
-  -> http://auth.springbootcloud.local/  (nginx ingress -> Keycloak)
+  -> http://localhost/  (nginx ingress -> Keycloak)
 
 api-gateway (Spring Cloud Gateway, JWT resource server, serves SPA)
   -> /api/catalog, /api/orders  -> order-service   (PostgreSQL + outbox + read models)
@@ -152,21 +152,28 @@ kubectl -n springbootcloud get pods
 kubectl -n springbootcloud get ingress
 ```
 
-## 8. Configure local DNS (hosts file)
+## 8. (Optional) Configure local DNS
 
-Add this line to `C:\Windows\System32\drivers\etc\hosts` **as Administrator**:
+Keycloak is served on `http://localhost/`, which needs no hosts entry, and the
+SPA is reachable at `http://127.0.0.1/`. If you also want the prettier
+`http://springbootcloud.local/` SPA host, add this line to
+`C:\Windows\System32\drivers\etc\hosts` **as Administrator**:
 
 ```text
-127.0.0.1 auth.springbootcloud.local springbootcloud.local
+127.0.0.1 springbootcloud.local
 ```
 
 PowerShell (elevated):
 
 ```powershell
-Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "127.0.0.1 auth.springbootcloud.local springbootcloud.local"
+Add-Content -Path C:\Windows\System32\drivers\etc\hosts -Value "127.0.0.1 springbootcloud.local"
 ```
 
-Why `127.0.0.1`: on Windows `localhost` can resolve to `::1` while the ingress listens on IPv4 only.
+Keycloak deliberately uses `localhost`: Facebook's legacy OAuth endpoint (used
+by Keycloak's built-in `facebook` provider) only accepts a `localhost` redirect
+without a Meta App Domains entry. On Windows `localhost` may resolve to `::1`
+while the ingress listens on IPv4 only; browsers normally fall back to
+`127.0.0.1`.
 
 Flush DNS (optional):
 
@@ -199,7 +206,7 @@ Expected security behavior:
 ```powershell
 $body = "grant_type=password&client_id=springbootcloud&username=alice&password=password&scope=openid%20orders.read%20orders.write%20orders.cancel%20catalog.read%20customer.read"
 [System.IO.File]::WriteAllText("$env:TEMP\token-body.txt", $body, [System.Text.UTF8Encoding]::new($false))
-$token = (curl.exe -s --resolve "auth.springbootcloud.local:80:127.0.0.1" -X POST "http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" --data-binary "@$env:TEMP\token-body.txt" | ConvertFrom-Json).access_token
+$token = (curl.exe -s --resolve "localhost:80:127.0.0.1" -X POST "http://localhost/realms/sbc/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" --data-binary "@$env:TEMP\token-body.txt" | ConvertFrom-Json).access_token
 
 curl.exe -s -i -H "Authorization: Bearer $token" http://127.0.0.1/api/catalog
 ```
@@ -229,7 +236,7 @@ the same `iss`, `aud`, JWKS, scopes, and `customer_id`/`sub` ownership rules.
 
 1. Create a Meta app with the **Facebook Login** product. Set the valid OAuth
    redirect URI to
-   `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+   `http://localhost/realms/sbc/broker/facebook/endpoint`
    and turn off **Enforce HTTPS** for this local HTTP demo.
 2. Copy and fill in the credentials, then restart Keycloak:
 
@@ -256,9 +263,9 @@ restart), and troubleshooting: [keycloak/README.md section 3d](keycloak/README.m
 | URL | Purpose |
 |---|---|
 | `http://127.0.0.1/` | React SPA (gateway) |
-| `http://auth.springbootcloud.local/realms/sbc/.well-known/openid-configuration` | OIDC discovery |
-| `http://auth.springbootcloud.local/admin/master/console/` | Keycloak admin (`myadmin` / `CHANGE-ME-STRONG`) |
-| `http://auth.springbootcloud.local/realms/sbc/account/` | Keycloak user account console |
+| `http://localhost/realms/sbc/.well-known/openid-configuration` | OIDC discovery |
+| `http://localhost/admin/master/console/` | Keycloak admin (`myadmin` / `CHANGE-ME-STRONG`) |
+| `http://localhost/realms/sbc/account/` | Keycloak user account console |
 | `http://127.0.0.1:8761` (port-forward) | Eureka dashboard |
 
 Port-forward Eureka if needed:
@@ -269,8 +276,9 @@ kubectl -n springbootcloud port-forward svc/eureka-server 8761:8761
 
 ## Troubleshooting
 
-- **`401` with a token**: `iss` must be exactly `http://auth.springbootcloud.local/realms/sbc`; make sure you requested the token from that issuer.
-- **Browser login redirect fails**: hosts file missing `auth.springbootcloud.local`; use `127.0.0.1`.
+- **`401` with a token**: `iss` must be exactly `http://localhost/realms/sbc`; make sure you requested the token from that issuer.
+- **`http://localhost/` does not connect**: the browser resolved `localhost` to `::1` while the ingress listens on IPv4 only; use a browser that falls back to IPv4, or map `localhost` to `127.0.0.1` in the hosts file.
+- **Facebook error `191`**: Keycloak's `facebook` provider uses Facebook's legacy endpoint, which needs an App Domains entry for non-localhost hosts. Keep the `localhost` issuer, or configure App Domains in the Meta app.
 - **`Invalid scopes` on login**: hard reload the SPA (`Ctrl+F5`) — an old cached page may request scopes the realm does not define.
 - **`503`/`500` right after rollout**: Eureka/LB cache warm-up; retry for 30–90s.
 - **`ImagePullBackOff` / `ErrImageNeverPull`**: image not loaded into kind; re-run the `kind load docker-image` step.

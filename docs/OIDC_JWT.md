@@ -42,15 +42,15 @@ Set `OIDC_ISSUER_URI`/`OIDC_JWKS_URI` to your real provider for `mvn`, Docker, k
 The local demo values (see [`keycloak/README.md`](../keycloak/README.md)) are:
 
 ```text
-OIDC_ISSUER_URI=http://auth.springbootcloud.local/realms/sbc
+OIDC_ISSUER_URI=http://localhost/realms/sbc
 OIDC_JWKS_URI=http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
 OIDC_AUDIENCE=springbootcloud
 ```
 
 The **issuer is the public URL** (what tokens actually say, and what the browser
 is redirected to), while **JWKS is fetched in-cluster** so pods never need to
-resolve `auth.springbootcloud.local`. Token `iss` must match `OIDC_ISSUER_URI`
-exactly. Keycloak sets `KC_HOSTNAME=http://auth.springbootcloud.local`,
+resolve the public host. Token `iss` must match `OIDC_ISSUER_URI`
+exactly. Keycloak sets `KC_HOSTNAME=http://localhost`,
 `KC_HOSTNAME_STRICT=false`, `KC_PROXY_HEADERS=xforwarded` so it trusts the
 Ingress `X-Forwarded-*` headers.
 

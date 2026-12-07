@@ -248,12 +248,11 @@ validation fails unless you point `OIDC_*` at a matching issuer. The verified
 setup is the kind stack with the bundled Keycloak (see
 [`keycloak/README.md`](keycloak/README.md)).
 
-Keycloak and the gateway are exposed through the nginx Ingress on port 80. Add
-the Keycloak host to `C:\Windows\System32\drivers\etc\hosts` (as Administrator):
-
-```text
-127.0.0.1 auth.springbootcloud.local
-```
+Keycloak and the gateway are exposed through the nginx Ingress on port 80.
+Keycloak is on `http://localhost/` (no hosts entry needed) and the SPA is on
+`http://127.0.0.1/`. Optionally add `127.0.0.1 springbootcloud.local` to
+`C:\Windows\System32\drivers\etc\hosts` (as Administrator) to use the
+`springbootcloud.local` SPA host too.
 
 Then:
 
@@ -264,15 +263,15 @@ kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
 ```
 
 No port-forward is required. The gateway stays on `http://127.0.0.1/`; Keycloak
-is on `http://auth.springbootcloud.local/`.
+is on `http://localhost/`.
 
 Get tokens (alice = customer 7 + `ADMIN`, bob = customer 8, no admin):
 
 ```powershell
-$resolve = 'auth.springbootcloud.local:80:127.0.0.1'
+$resolve = 'localhost:80:127.0.0.1'
 function Get-SbcToken([string]$user, [string]$scope) {
   $raw = curl.exe -sS --resolve $resolve -X POST `
-    http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token `
+    http://localhost/realms/sbc/protocol/openid-connect/token `
     -H 'Content-Type: application/x-www-form-urlencoded' `
     --data-urlencode 'grant_type=password' --data-urlencode 'client_id=springbootcloud' `
     --data-urlencode "username=$user" --data-urlencode 'password=password' `
@@ -320,7 +319,7 @@ Setup (details in
 
 1. Create a Meta app with the Facebook Login product and register the exact
    redirect URI
-   `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+   `http://localhost/realms/sbc/broker/facebook/endpoint`
    (Enforce HTTPS off for local HTTP).
 2. Create the git-ignored Secret and restart Keycloak:
 
@@ -338,7 +337,7 @@ Setup (details in
 Expected:
 
 - You return to the SPA with normal Keycloak tokens.
-- The token `iss` is still `http://auth.springbootcloud.local/realms/sbc` and
+- The token `iss` is still `http://localhost/realms/sbc` and
   `aud` still contains `springbootcloud`.
 - `sub` is a Keycloak UUID and there is no `customer_id` claim; the first
   order provisions a numeric customer id through the gateway.

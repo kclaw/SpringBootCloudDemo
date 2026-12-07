@@ -9,7 +9,7 @@ Everything is declarative:
 |---|---|
 | `sbc-realm.json` | Realm `sbc`: clients, scopes, mappers, demo users, registration, `loginTheme`, Facebook identity provider |
 | `keycloak.yaml` | Namespace, admin Secret, Facebook defaults ConfigMap, Deployment, Service, theme mount |
-| `ingress.yaml` | Exposes Keycloak at `auth.springbootcloud.local` |
+| `ingress.yaml` | Exposes Keycloak at `localhost` |
 | `themes/sbc/` | Custom login theme (`login.ftl` + CSS), including the social login button |
 | `facebook-secret.example.yaml` | Template for the optional Facebook app credentials (copy to git-ignored `facebook-secret.yaml`) |
 | `kustomization.yaml` | Applies the above + realm/theme ConfigMaps |
@@ -38,9 +38,9 @@ Import finished successfully
 | Item | Value |
 |---|---|
 | Realm | `sbc` |
-| Public issuer | `http://auth.springbootcloud.local/realms/sbc` |
+| Public issuer | `http://localhost/realms/sbc` |
 | In-cluster JWKS | `http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs` |
-| Ingress host | `auth.springbootcloud.local` (nginx, port 80) |
+| Ingress host | `localhost` (nginx, port 80) |
 | Client | `springbootcloud` (public SPA: Authorization Code + PKCE; direct access grants on for tests) |
 | Client | `springbootcloud-bff` (confidential, Authorization Code; optional redirect BFF, not used by the SPA) |
 | Audience | `springbootcloud` (audience mapper) |
@@ -60,7 +60,7 @@ admin access while bob does not. Enforcement is then done by the services'
 `@PreAuthorize` rules; the demo shows both `403` (missing scope) and object-level
 ownership `403`.
 
-Only `auth.springbootcloud.local` is browser-facing. Pods validate the token
+Only `localhost` is browser-facing. Pods validate the token
 `iss` against `OIDC_ISSUER_URI` (the public issuer) but fetch signing keys from
 the in-cluster Service via `OIDC_JWKS_URI`, so they never need to resolve the
 public name. `k8s/configmap.yaml` sets both plus `OIDC_AUDIENCE=springbootcloud`.
@@ -73,26 +73,29 @@ it as an internal header. Demo users 7/8 keep their explicit attribute.
 ## 3. Reach Keycloak and the gateway
 
 Both are exposed through the nginx Ingress on port 80 (no port-forward needed).
-Add the Keycloak host to `C:\Windows\System32\drivers\etc\hosts` as
-Administrator:
 
-```text
-127.0.0.1 auth.springbootcloud.local
-```
+- **Keycloak**: `http://localhost/` — no hosts entry required.
+- **SPA/gateway**: `http://127.0.0.1/` (the gateway Ingress has a host-less
+  rule) or `http://springbootcloud.local/` if you add
+  `127.0.0.1 springbootcloud.local` to the hosts file as Administrator.
 
-`127.0.0.1` is intentional: the hosts file may resolve `localhost` to `::1`
-(IPv6), where the ingress is not listening. The gateway is reachable directly at
-`http://127.0.0.1/` because its Ingress also has a host-less rule. The SPA uses
-`window.location.origin + '/'` as its redirect URI, and all three origins
-(`http://127.0.0.1/`, `http://localhost/`, `http://springbootcloud.local/`) are
-registered on the `springbootcloud` client, so only the Keycloak host needs a
-hosts entry.
+Keycloak uses the `localhost` host **on purpose**: Facebook's legacy OAuth
+endpoint (`graph.facebook.com/oauth/authorize`, which Keycloak's built-in
+`facebook` provider calls) rejects any other redirect domain unless it is listed
+in the Meta app's **App Domains**. `localhost` bypasses that check.
+
+On Windows `localhost` may resolve to `::1` while the ingress listens on IPv4
+only. Browsers normally fall back to `127.0.0.1`; if yours does not, map
+`localhost` to `127.0.0.1` in the hosts file.
+
+The SPA uses `window.location.origin + '/'` as its redirect URI, and all three
+origins are registered on the `springbootcloud` client.
 
 If you cannot edit the hosts file, use curl's `--resolve` for scripted checks:
 
 ```powershell
-$resolve = 'auth.springbootcloud.local:80:127.0.0.1'
-curl.exe -s --resolve $resolve http://auth.springbootcloud.local/realms/sbc/.well-known/openid-configuration
+$resolve = 'localhost:80:127.0.0.1'
+curl.exe -s --resolve $resolve http://localhost/realms/sbc/.well-known/openid-configuration
 ```
 
 ### 3a. Browser SPA login (Authorization Code + PKCE) and self-registration
@@ -125,8 +128,8 @@ $body = @{
   password   = 'password'
   scope      = 'openid orders.read orders.write orders.cancel orders.admin catalog.read customer.read users.read notifications.read'
 }
-$resp  = curl.exe -sS --resolve 'auth.springbootcloud.local:80:127.0.0.1' -X POST `
-  http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/token `
+$resp  = curl.exe -sS --resolve 'localhost:80:127.0.0.1' -X POST `
+  http://localhost/realms/sbc/protocol/openid-connect/token `
   -H 'Content-Type: application/x-www-form-urlencoded' `
   --data-urlencode "grant_type=$($body.grant_type)" `
   --data-urlencode "client_id=$($body.client_id)" `
@@ -208,7 +211,7 @@ SPA -> Keycloak (Authorization Code + PKCE) -> Facebook -> Keycloak -> tokens
 ```
 
 The JWT contract is unchanged: `iss` stays
-`http://auth.springbootcloud.local/realms/sbc`, `aud` stays
+`http://localhost/realms/sbc`, `aud` stays
 `springbootcloud`, and the services still validate signature/JWKS/scopes.
 Facebook users have no `customer_id` attribute, so the gateway provisions a
 numeric customer id from the Keycloak `sub`, exactly like a self-registered
@@ -221,11 +224,14 @@ user.
 2. Add the **Facebook Login** product, choose **Web**.
 3. In **Facebook Login → Settings**, set:
    - **Valid OAuth Redirect URIs**:
-     `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+     `http://localhost/realms/sbc/broker/facebook/endpoint`
    - **Enforce HTTPS**: off for this local HTTP demo.
    - **Strict Mode**: on, with the exact URI above.
-4. In **App settings → Basic**, add `springbootcloud.local` as an **App
-   Domain**, then copy the **App ID** and **App Secret**.
+4. In **App settings → Basic**, copy the **App ID** and **App Secret**.
+   **No App Domain entry is needed**: the `localhost` redirect bypasses that
+   check. (Keycloak's built-in provider calls Facebook's legacy OAuth endpoint,
+   which rejects every non-localhost domain that is not in App Domains — the
+   error is `OAuthException 191`, "domain not in app domains".)
 5. While the app is in **Development** mode, only app admins/testers can log
    in. Add testers, or switch the app to **Live**.
 
@@ -270,7 +276,7 @@ kubectl -n keycloak exec deploy/keycloak -- env | Select-String SBC_FACEBOOK
 4. You land back in the SPA with normal Keycloak tokens; place an order and
    verify that the response `customerId` is a large numeric id.
 
-The access token still has `iss=http://auth.springbootcloud.local/realms/sbc`
+The access token still has `iss=http://localhost/realms/sbc`
 and `aud=springbootcloud`; `sub` is the local Keycloak user id (a UUID), not
 the Facebook user id.
 
@@ -297,22 +303,22 @@ switch ($t.Length % 4) { 2 { $t += '==' } 3 { $t += '=' } }
   Select-Object iss, aud, azp, customer_id, scope, @{n='roles';e={$_.realm_access.roles}}
 ```
 
-Required: `iss` = `http://auth.springbootcloud.local/realms/sbc`, `aud` contains
+Required: `iss` = `http://localhost/realms/sbc`, `aud` contains
 `springbootcloud`, `customer_id` = `7`, `scope` contains
 `orders.write customer.read`, `roles` contains `ADMIN`.
 
 ## 5. Admin UI (optional)
 
-The console is exposed through the Keycloak Ingress. With the hosts entry from
-section 3, open:
+The console is exposed through the Keycloak Ingress. Open:
 
 ```text
-http://auth.springbootcloud.local/admin/master/console/
+http://localhost/admin/master/console/
 ```
 
 Log in as `myadmin` / `CHANGE-ME-STRONG`. No port-forward is needed.
 
-If the browser cannot resolve `auth.springbootcloud.local`, use the CLI below.
+If the browser cannot connect to `http://localhost/`, see the IPv4/`::1` note
+in section 3, or use the CLI below.
 
 CLI configuration (no console needed):
 
@@ -356,13 +362,14 @@ kind load docker-image --name my-cluster springbootcloud/api-gateway:latest
 
 | Symptom | Cause / fix |
 |---|---|
-| `401` with a valid-looking token | `iss` mismatch. Token `iss` must equal `OIDC_ISSUER_URI` exactly: `http://auth.springbootcloud.local/realms/sbc`. |
+| `401` with a valid-looking token | `iss` mismatch. Token `iss` must equal `OIDC_ISSUER_URI` exactly: `http://localhost/realms/sbc`. |
 | Pods log `connection refused` fetching JWKS | `OIDC_JWKS_URI` must use the in-cluster Service and port `:8080`. |
 | `Realm does not exist` | Keycloak restarted before the import was mounted. `kubectl apply -k keycloak`, then `rollout status`. |
-| Browser returns from Keycloak with `redirect_uri` error | Add the SPA origin (`http://127.0.0.1/`, `http://localhost/`, `http://springbootcloud.local/`) to the `springbootcloud` client's Valid Redirect URIs and Web Origins (`+` derives both from the redirect URIs). |
+| Browser returns from Keycloak with `redirect_uri` error | Add the SPA origin (`http://127.0.0.1/` or `http://springbootcloud.local/`) to the `springbootcloud` client's Valid Redirect URIs and Web Origins (`+` derives both from the redirect URIs). |
 | `Login state mismatch` after the redirect | The PKCE `state`/`verifier` in `sessionStorage` was lost (different tab, storage cleared, or the page was reloaded in a fresh context). Start sign-in again. |
 | Token endpoint blocked by CORS | The SPA origin must be allowed by the client's Web Origins; `+` covers the registered redirect origins. |
-| Redirect to `auth.springbootcloud.local` fails to resolve | Add `127.0.0.1 auth.springbootcloud.local` to the hosts file. |
+| `http://localhost/` does not connect | The browser resolved `localhost` to `::1` while the ingress listens on IPv4 only. Use a browser that falls back to IPv4, or map `localhost` to `127.0.0.1` in the hosts file. |
+| Facebook error `191` ("domain not in app domains") | Keycloak's built-in `facebook` provider calls the legacy `graph.facebook.com/oauth/authorize` endpoint, which requires an App Domains entry. This demo uses the `localhost` issuer to avoid it; do not change `KC_HOSTNAME` to another host without also setting Facebook App Domains. |
 | `500` on the Keycloak login page | Theme error. `kubectl -n keycloak logs deploy/keycloak` shows the FreeMarker line. Fix `themes/sbc/login/login.ftl` (no `?html` built-in), then `apply -k keycloak` and restart Keycloak. |
 | Self-registered user gets `403 JWT must contain numeric sub or customer_id claim` | Old `api-gateway`/`order-service` image; rebuild and roll out. |
 | Self-registered order fails with `customer … not found` | Old `user-service` image still rejecting id > 1000; rebuild and roll out. |
@@ -370,7 +377,7 @@ kind load docker-image --name my-cluster springbootcloud/api-gateway:latest
 | `customerId must be positive` | Old order-service image. Rebuild/load/restart order-service. |
 | `JSON parse error: Unexpected character ('i' ...)` | PowerShell stripped quotes; send the body with `--data-binary "@file"`. |
 | Facebook button missing | `keycloak-facebook` Secret missing, `SBC_FACEBOOK_ENABLED=false`, or Keycloak was not restarted after applying the Secret. Check `kubectl -n keycloak exec deploy/keycloak -- env | Select-String SBC_FACEBOOK`. |
-| Facebook `URL Blocked` / redirect error | The exact URI `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint` is not in **Valid OAuth Redirect URIs**, or **Enforce HTTPS** is on. |
+| Facebook `URL Blocked` / redirect error | The exact URI `http://localhost/realms/sbc/broker/facebook/endpoint` is not in **Valid OAuth Redirect URIs**, or **Enforce HTTPS** is on. |
 | Facebook `App not active` | Meta app is in Development mode; add the Facebook account as a tester or switch the app Live. |
 | Facebook login gets a new customer id after a Keycloak restart | In-memory Keycloak lost the broker link. Use a persistent Keycloak database for stable `sub`/`customer_id`. |
 

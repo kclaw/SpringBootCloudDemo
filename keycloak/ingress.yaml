@@ -2,8 +2,10 @@
 # The nginx ingress controller already maps host port 80/443 into the kind
 # node (see k8s/kind-config.yaml), so no port-forward is needed.
 #
-# Add to C:\Windows\System32\drivers\etc\hosts:
-#   127.0.0.1 auth.springbootcloud.local
+# Keycloak answers on `localhost` because Facebook's legacy OAuth endpoint
+# (used by Keycloak's built-in facebook provider) only accepts a localhost
+# redirect without an App Domains entry. The app SPA stays on http://127.0.0.1
+# (host-less fallback rule in k8s/ingress.yaml) and on springbootcloud.local.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -17,7 +19,7 @@ metadata:
 spec:
   ingressClassName: nginx
   rules:
-    - host: auth.springbootcloud.local
+    - host: localhost
       http:
         paths:
           - path: /

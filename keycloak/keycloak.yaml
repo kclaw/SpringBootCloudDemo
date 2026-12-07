@@ -75,10 +75,14 @@ spec:
                   key: password
             # Public, browser-reachable issuer (via the nginx Ingress below).
             # It must be the same value in OIDC_ISSUER_URI so the token `iss`
-            # matches. Browsers resolve it through a hosts entry; pods fetch
-            # JWKS over the in-cluster Service (see OIDC_JWKS_URI).
+            # matches; pods fetch JWKS over the in-cluster Service (see
+            # OIDC_JWKS_URI). `localhost` needs no hosts entry and, more
+            # importantly, is the only host Facebook's legacy OAuth endpoint
+            # (called by Keycloak's built-in facebook provider) accepts without
+            # an App Domains entry. The SPA stays on http://127.0.0.1, a
+            # different Host header, which Keycloak does not need to serve.
             - name: KC_HOSTNAME
-              value: http://auth.springbootcloud.local
+              value: http://localhost
 
             - name: KC_HOSTNAME_STRICT
               value: "false"

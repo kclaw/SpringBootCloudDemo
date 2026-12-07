@@ -71,7 +71,10 @@
 
       // Public SPA client: Authorization Code + PKCE, no client secret.
       const CONFIG = {
-        authority: 'http://auth.springbootcloud.local/realms/sbc',
+        // Keycloak is on localhost because Facebook's legacy OAuth endpoint
+        // only accepts localhost callbacks without App Domains. The SPA itself
+        // runs at http://127.0.0.1 (host-less ingress) or springbootcloud.local.
+        authority: 'http://localhost/realms/sbc',
         clientId: 'springbootcloud',
         redirectUri: window.location.origin + '/',
         // `profile`/`email` are not defined client scopes in this demo realm; the

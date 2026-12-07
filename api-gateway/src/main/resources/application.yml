@@ -29,7 +29,7 @@ spring:
             # No issuer-uri here on purpose: discovery against the public host
             # would fail from inside the cluster. Explicit endpoints keep the
             # browser on the public auth URL while the server talks in-cluster.
-            authorization-uri: ${OIDC_BFF_AUTH_URI:http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/auth}
+            authorization-uri: ${OIDC_BFF_AUTH_URI:http://localhost/realms/sbc/protocol/openid-connect/auth}
             token-uri: ${OIDC_BFF_TOKEN_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/token}
             jwk-set-uri: ${OIDC_BFF_JWKS_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs}
             user-info-uri: ${OIDC_BFF_USERINFO_URI:http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/userinfo}

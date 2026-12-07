@@ -15,8 +15,9 @@ data:
   SPRING_JPA_HIBERNATE_DDL_AUTO: update
   SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: org.hibernate.dialect.PostgreSQLDialect
   # Browser-facing issuer. Must match the `iss` claim exactly. Browsers reach
-  # it through the Keycloak Ingress (hosts entry auth.springbootcloud.local).
-  OIDC_ISSUER_URI: http://auth.springbootcloud.local/realms/sbc
+  # it through the Keycloak Ingress; `localhost` is used because Facebook's
+  # legacy OAuth endpoint only accepts localhost callbacks without App Domains.
+  OIDC_ISSUER_URI: http://localhost/realms/sbc
   # Server-side JWKS fetch stays in-cluster: pods do not need to resolve the
   # public name, and the token `iss` is still validated against OIDC_ISSUER_URI.
   OIDC_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
@@ -26,7 +27,7 @@ data:
   # available if you switch back. authorization-uri is browser-facing; the
   # token/jwks/userinfo endpoints are server-side and use the in-cluster name.
   OIDC_BFF_CLIENT_ID: springbootcloud-bff
-  OIDC_BFF_AUTH_URI: http://auth.springbootcloud.local/realms/sbc/protocol/openid-connect/auth
+  OIDC_BFF_AUTH_URI: http://localhost/realms/sbc/protocol/openid-connect/auth
   OIDC_BFF_TOKEN_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/token
   OIDC_BFF_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
   OIDC_BFF_USERINFO_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/userinfo
