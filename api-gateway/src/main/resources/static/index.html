@@ -32,6 +32,8 @@
       .btn:hover { filter:brightness(1.04); }
       .btn.secondary { background:#fff; color:var(--ink); border:1px solid #d1d5db; box-shadow:none; margin-top:10px; }
       .btn.secondary:hover { background:#f9fafb; }
+      .btn.facebook { background:#1877f2; box-shadow:0 10px 22px -10px rgba(24,119,242,.75); margin-top:10px; }
+      .btn.facebook:hover { background:#166fe5; filter:none; }
       .msg { padding:12px 14px; border-radius:12px; font-size:13.5px; line-height:1.45; margin-bottom:16px; }
       .msg.error { color:var(--danger); background:#fef2f2; border:1px solid #fecaca; }
       .msg.info { color:#1e40af; background:#eff6ff; border:1px solid #bfdbfe; }
@@ -98,7 +100,7 @@
         clear() { sessionStorage.removeItem('oidc'); sessionStorage.removeItem('oidc_tx'); },
       };
 
-      async function startLogin({ registration = false } = {}) {
+      async function startLogin({ registration = false, idpHint = null } = {}) {
         const state = rand(16);
         const verifier = rand(32);
         const challenge = await sha256(verifier);
@@ -107,6 +109,9 @@
           response_type: 'code', client_id: CONFIG.clientId, redirect_uri: CONFIG.redirectUri,
           scope: CONFIG.scope, state, code_challenge: challenge, code_challenge_method: 'S256',
         });
+        // Keycloak brokers Facebook as an identity provider. If the provider is
+        // not configured/enabled, Keycloak falls back to its normal login page.
+        if (idpHint) params.set('kc_idp_hint', idpHint);
         const path = registration ? '/protocol/openid-connect/registrations' : '/protocol/openid-connect/auth';
         window.location.assign(CONFIG.authority + path + '?' + params.toString());
       }
@@ -219,6 +224,7 @@
               e('p', { className: 'sub' }, 'Sign in or create an account. You will be redirected to Keycloak and returned here.'),
               error && e('div', { className: 'msg error' }, error),
               e('button', { className: 'btn', onClick: () => startLogin() }, 'Sign in with Keycloak'),
+              e('button', { className: 'btn facebook', onClick: () => startLogin({ idpHint: 'facebook' }) }, 'Continue with Facebook'),
               e('button', { className: 'btn secondary', onClick: () => startLogin({ registration: true }) }, 'Create account'),
               e('div', { className: 'foot' }, 'Option 2: React SPA + OIDC Authorization Code + PKCE. Tokens live in this browser tab and are sent as Bearer to the API gateway.')
             )

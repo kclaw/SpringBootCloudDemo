@@ -309,6 +309,45 @@ The access token refreshes automatically shortly before it expires. **Sign out**
 clears the tab and uses RP-initiated logout, which also ends the Keycloak SSO
 session; the next API call without a token returns `401`.
 
+### 8b. Facebook-brokered login (optional)
+
+Facebook is a Keycloak identity provider here, not a separate token issuer. The
+SPA still uses Authorization Code + PKCE against Keycloak; Keycloak brokers the
+Facebook login and issues the same tokens.
+
+Setup (details in
+[keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering)):
+
+1. Create a Meta app with the Facebook Login product and register the exact
+   redirect URI
+   `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+   (Enforce HTTPS off for local HTTP).
+2. Create the git-ignored Secret and restart Keycloak:
+
+   ```powershell
+   Copy-Item keycloak/facebook-secret.example.yaml keycloak/facebook-secret.yaml
+   # edit SBC_FACEBOOK_CLIENT_ID / SBC_FACEBOOK_CLIENT_SECRET
+   kubectl apply -f keycloak/facebook-secret.yaml
+   kubectl -n keycloak rollout restart deployment/keycloak
+   kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+   ```
+
+3. Open `http://127.0.0.1/`, click **Continue with Facebook**, authorize the
+   Meta app, and complete the Keycloak **first broker login** profile review.
+
+Expected:
+
+- You return to the SPA with normal Keycloak tokens.
+- The token `iss` is still `http://auth.springbootcloud.local/realms/sbc` and
+  `aud` still contains `springbootcloud`.
+- `sub` is a Keycloak UUID and there is no `customer_id` claim; the first
+  order provisions a numeric customer id through the gateway.
+- The Facebook user can place/read only their own orders and gets `403` on
+  `/api/orders` (no `orders.admin`) and on another user's order.
+- A Keycloak restart (in-memory DB) loses the broker link: the next Facebook
+  login gets a new `sub` and customer id. Use a persistent Keycloak DB for
+  stable identities.
+
 ### Expected matrix
 
 | Request | Token | Expected |
@@ -330,6 +369,10 @@ session; the next API call without a token returns `401`.
 | `GET /api/orders/{id}` own order | self-registered SPA (Bearer) | `200` |
 | `GET /api/orders/{aliceOrderId}` | self-registered SPA (Bearer) | `403` |
 | `GET /api/orders` | self-registered SPA (Bearer) | `403` (no `orders.admin`) |
+| `POST /api/orders` valid body | Facebook-brokered SPA (Bearer) | `201`, numeric `customerId` |
+| `GET /api/orders/{id}` own order | Facebook-brokered SPA (Bearer) | `200` |
+| `GET /api/orders/{aliceOrderId}` | Facebook-brokered SPA (Bearer) | `403` |
+| `GET /api/orders` | Facebook-brokered SPA (Bearer) | `403` (no `orders.admin`) |
 | `GET /user-service/legacy/users/7` | alice | `404` (Eureka locator disabled) |
 | logout (RP-initiated) then `/api/**` | self-registered SPA | `401` |
 | `POST /api/orders` unknown product | alice | `404` |

@@ -392,7 +392,10 @@ body:not(.sbc-body) {
   background: var(--sbc-line);
 }
 .sbc-social-link {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
   margin-top: 12px;
   padding: 11px;
   text-align: center;
@@ -402,8 +405,12 @@ body:not(.sbc-body) {
   font-size: 13.5px;
   font-weight: 600;
   text-decoration: none;
+  transition: background .15s, border-color .15s;
 }
 .sbc-social-link:hover { background: var(--sbc-field); }
+.sbc-social-icon { display: inline-flex; color: #1877f2; }
+.sbc-social-facebook { border-color: rgba(24, 119, 242, .45); }
+.sbc-social-facebook:hover { background: rgba(24, 119, 242, .1); border-color: #1877f2; }
 
 .sbc-foot {
   margin: 26px 0 0;
@@ -453,4 +460,5 @@ body:not(.sbc-body) {
   .sbc-alert-success { color: #86efac; background: #0f2418; border-color: #14532d; }
   .sbc-alert-info { color: #93c5fd; background: #101c33; border-color: #1e3a8a; }
   .sbc-logo-compact .sbc-logo-text { color: var(--sbc-text); }
+  .sbc-social-facebook:hover { background: rgba(24, 119, 242, .18); }
 }

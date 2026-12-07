@@ -75,6 +75,27 @@ The confidential `springbootcloud-bff` client (`OIDC_BFF_*` in
 - **Service-to-service**: currently order-service **forwards incoming `Authorization`** to `user-service` `/legacy/users/{id}`; `user-service` `/legacy/users/**` requires `SCOPE_customer.read`. Caller needs `orders.write` + `customer.read`. This is not a full `oauth2-client`; production recommendation: OAuth2 `client_credentials` `order-service`->`user-service`, `mTLS`, and don't blindly relay. **Not implemented.**
 - Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`. Roles separate. `openid` for OIDC identity; API requires OAuth2 access token. 
 
+### Optional Facebook login (brokering, not a new issuer)
+
+Facebook is **not** an alternative token issuer for this API. It is configured
+as a Keycloak **identity provider** (`identityProviders` in
+`keycloak/sbc-realm.json`). The SPA still runs Authorization Code + PKCE
+against Keycloak; Keycloak brokers the Facebook login and then issues its own
+tokens. Consequences:
+
+- `iss`, `aud`, JWKS, scopes, and every resource-server rule are unchanged.
+- A Facebook user gets a local Keycloak `sub` (UUID) and has no `customer_id`
+  attribute. The existing gateway JIT provisioning (`sub` → numeric id →
+  `X-Customer-Id`) handles order ownership, exactly like self-registration.
+- Facebook users have no realm `ADMIN` role by default; assign roles/scopes
+  explicitly if needed.
+- The broker link is stored in Keycloak's database. The demo's `start-dev`
+  in-memory DB loses it on restart, so `sub`/numeric customer id changes; use a
+  persistent Keycloak DB for stable Facebook identities.
+- Meta app credentials come from the git-ignored
+  `keycloak/facebook-secret.yaml`; see
+  [keycloak/README.md section 3d](../keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering).
+
 ```bash
 curl -X POST $ISSUER/protocol/openid-connect/token \
   -H 'Content-Type: application/x-www-form-urlencoded' \
@@ -121,4 +142,4 @@ Note gateway strips `/api`; service-local `/orders`. **`customerId` in JSON igno
 
 ## Not implemented
 
-- The bundled `keycloak/` provider is **dev-only** (in-memory, HTTP, demo users, self-registration on); production needs a managed/HA IdP, PostgreSQL + backups, and TLS. No homegrown JWT issuer; the demo SPA keeps tokens in `sessionStorage` (XSS-sensitive) and CSRF is disabled on the Bearer API path; the optional BFF uses in-memory sessions (no Spring Session/Redis) and its client secret lives in a k8s Secret rather than an external manager; no **OAuth2 client-credentials `RestClient`** for order→user-service (forwarding incoming token currently); no mTLS; no Eureka JWT; no external secret manager; no k8s NetworkPolicy/TLS hardening in this security change.
+- The bundled `keycloak/` provider is **dev-only** (in-memory, HTTP, demo users, self-registration on, optional Facebook brokering whose links are lost with the in-memory DB); production needs a managed/HA IdP with a persistent DB, backups, HTTPS, and a reviewed Facebook app; no homegrown JWT issuer; the demo SPA keeps tokens in `sessionStorage` (XSS-sensitive) and CSRF is disabled on the Bearer API path; the optional BFF uses in-memory sessions (no Spring Session/Redis) and its client secret lives in a k8s Secret rather than an external manager; no **OAuth2 client-credentials `RestClient`** for order→user-service (forwarding incoming token currently); no mTLS; no Eureka JWT; no external secret manager; no k8s NetworkPolicy/TLS hardening in this security change.

@@ -14,6 +14,23 @@ stringData:
   username: myadmin
   password: CHANGE-ME-STRONG
 ---
+# Defaults for the Facebook identity provider that Keycloak brokers. The realm
+# JSON reads these through ${SBC_FACEBOOK_*} placeholders during --import-realm.
+# Facebook login stays disabled until real Meta app credentials are supplied.
+#
+# To enable it, create the optional Secret `keycloak-facebook` (see
+# facebook-secret.example.yaml) and restart the Deployment. Secret keys override
+# the same keys from this ConfigMap.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-facebook-defaults
+  namespace: keycloak
+data:
+  SBC_FACEBOOK_ENABLED: "false"
+  SBC_FACEBOOK_CLIENT_ID: "not-configured"
+  SBC_FACEBOOK_CLIENT_SECRET: "not-configured"
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -37,6 +54,14 @@ spec:
           # --import-realm recreates the `sbc` realm from sbc-realm.json on every
           # start, so an in-memory restart no longer loses the realm/client/users.
           args: ["start-dev", "--import-realm", "--http-enabled=true", "--health-enabled=true"]
+          envFrom:
+            # Facebook IdP values resolved into sbc-realm.json at import time.
+            # A key in a later source overrides the same key in an earlier one.
+            - configMapRef:
+                name: keycloak-facebook-defaults
+            - secretRef:
+                name: keycloak-facebook
+                optional: true
           env:
             - name: KC_BOOTSTRAP_ADMIN_USERNAME
               valueFrom:

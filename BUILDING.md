@@ -12,6 +12,7 @@ This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce micr
 - Transactional outbox → Redis Streams → notification consumer
 - OIDC/OAuth2 JWT security (no homegrown JWT)
 - React SPA login via **Authorization Code + PKCE** (Keycloak), Bearer token calls to the gateway
+- Optional **Facebook login** brokered by Keycloak (same issuer, audience, scopes, and JWT validation)
 - Self-registration and JIT numeric `customer_id` provisioning (no `customerId` trusted from request body)
 - Object-level authorization (a user can only read/cancel their own order; admin scope can list all)
 
@@ -220,6 +221,36 @@ kubectl -n springbootcloud exec deploy/redis -- redis-cli XRANGE orders:events -
 
 Look for `Published outbox event` (order-service) and `NOTIFICATION: received OrderPlaced` (notification-service).
 
+### 9.4 Optional: Facebook login via Keycloak
+
+Facebook is **not** a replacement for Keycloak here. Keycloak stays the OIDC
+issuer; Facebook is a brokered identity provider, so the API keeps validating
+the same `iss`, `aud`, JWKS, scopes, and `customer_id`/`sub` ownership rules.
+
+1. Create a Meta app with the **Facebook Login** product. Set the valid OAuth
+   redirect URI to
+   `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+   and turn off **Enforce HTTPS** for this local HTTP demo.
+2. Copy and fill in the credentials, then restart Keycloak:
+
+   ```powershell
+   Copy-Item keycloak/facebook-secret.example.yaml keycloak/facebook-secret.yaml
+   notepad keycloak/facebook-secret.yaml   # App ID + App Secret
+   kubectl apply -f keycloak/facebook-secret.yaml
+   kubectl -n keycloak rollout restart deployment/keycloak
+   kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+   ```
+
+3. Open `http://127.0.0.1/` and click **Continue with Facebook**, or click
+   **Sign in with Keycloak** and use the Facebook button on the login page.
+   On first login Keycloak creates/links a local user and the gateway provisions
+   a numeric `customer_id` from its `sub`.
+
+`keycloak/facebook-secret.yaml` is git-ignored. Without it, Facebook stays
+disabled and the normal username/password and self-registration flows work
+unchanged. Full details, limits (in-memory Keycloak loses broker links on
+restart), and troubleshooting: [keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering).
+
 ## 10. Useful endpoints
 
 | URL | Purpose |
@@ -245,6 +276,8 @@ kubectl -n springbootcloud port-forward svc/eureka-server 8761:8761
 - **`ImagePullBackOff` / `ErrImageNeverPull`**: image not loaded into kind; re-run the `kind load docker-image` step.
 - **PVC Pending**: kind provides a default StorageClass; check `kubectl get storageclass`.
 - **Keycloak changes disappear**: expected (`start-dev`, in-memory). Edit `keycloak/sbc-realm.json` and re-apply.
+- **Facebook button missing / Facebook rejects the redirect**: apply the `keycloak-facebook` Secret and restart Keycloak; the exact redirect URI must be registered in the Meta app and **Enforce HTTPS** must be off for local HTTP. See [keycloak/README.md](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering).
+- **Facebook login creates a new customer id after a Keycloak restart**: expected with the in-memory demo DB; use a persistent Keycloak database for stable broker links.
 - **PowerShell JSON parse errors**: send JSON with `--data-binary "@file"`.
 
 More detail: [`README.md`](README.md), [`TESTING.md`](TESTING.md), [`k8s/README.md`](k8s/README.md), [`keycloak/README.md`](keycloak/README.md), [`docs/OIDC_JWT.md`](docs/OIDC_JWT.md).

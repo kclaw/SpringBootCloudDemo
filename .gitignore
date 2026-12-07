@@ -11,3 +11,6 @@ Thumbs.db
 *.swp
 # local artifacts
 SpringBootCloud.rar
+
+# Local OIDC broker credentials (copy from facebook-secret.example.yaml)
+keycloak/facebook-secret.yaml

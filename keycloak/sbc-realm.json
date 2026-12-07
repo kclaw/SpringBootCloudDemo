@@ -139,6 +139,27 @@
       ]
     }
   ],
+  "identityProviders": [
+    {
+      "alias": "facebook",
+      "displayName": "Facebook",
+      "providerId": "facebook",
+      "enabled": "${SBC_FACEBOOK_ENABLED}",
+      "updateProfileFirstLoginMode": "on",
+      "trustEmail": true,
+      "storeToken": false,
+      "addReadTokenRoleOnCreate": false,
+      "authenticateByDefault": false,
+      "linkOnly": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "config": {
+        "clientId": "${SBC_FACEBOOK_CLIENT_ID}",
+        "clientSecret": "${SBC_FACEBOOK_CLIENT_SECRET}",
+        "defaultScope": "email",
+        "useJwksUrl": "true"
+      }
+    }
+  ],
   "clients": [
     {
       "clientId": "springbootcloud",

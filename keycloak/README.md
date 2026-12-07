@@ -7,10 +7,11 @@ Everything is declarative:
 
 | File | Purpose |
 |---|---|
-| `sbc-realm.json` | Realm `sbc`: clients, scopes, mappers, demo users, registration, `loginTheme` |
-| `keycloak.yaml` | Namespace, admin Secret, Deployment, Service, theme mount |
+| `sbc-realm.json` | Realm `sbc`: clients, scopes, mappers, demo users, registration, `loginTheme`, Facebook identity provider |
+| `keycloak.yaml` | Namespace, admin Secret, Facebook defaults ConfigMap, Deployment, Service, theme mount |
 | `ingress.yaml` | Exposes Keycloak at `auth.springbootcloud.local` |
-| `themes/sbc/` | Custom login theme (`login.ftl` + CSS) |
+| `themes/sbc/` | Custom login theme (`login.ftl` + CSS), including the social login button |
+| `facebook-secret.example.yaml` | Template for the optional Facebook app credentials (copy to git-ignored `facebook-secret.yaml`) |
 | `kustomization.yaml` | Applies the above + realm/theme ConfigMaps |
 
 Keycloak runs with `start-dev --import-realm`. On every start it imports
@@ -49,6 +50,7 @@ Import finished successfully
 | User | `bob` / `password`, `customer_id=8`, no admin role (used for 403 tests) |
 | Self-registration | Enabled, login with email or username, no email verification |
 | Login page | Custom theme `sbc` (`themes/sbc`), replaces Keycloak's default login page |
+| Identity provider | `facebook` (brokered; disabled until `keycloak-facebook` Secret is applied) |
 | `customer_id` claim | user attribute + user-attribute mapper, JSON type `long` |
 | Admin (master) | `myadmin` / `CHANGE-ME-STRONG` (bootstrap env on each start) |
 
@@ -196,6 +198,96 @@ kubectl -n keycloak rollout status deploy/keycloak --timeout=300s
 
 A restart is required because Keycloak caches compiled themes.
 
+### 3d. Facebook login (optional identity provider brokering)
+
+Keycloak stays the **only OIDC issuer for the API**; Facebook is a **brokered
+identity provider**. The browser flow is:
+
+```text
+SPA -> Keycloak (Authorization Code + PKCE) -> Facebook -> Keycloak -> tokens
+```
+
+The JWT contract is unchanged: `iss` stays
+`http://auth.springbootcloud.local/realms/sbc`, `aud` stays
+`springbootcloud`, and the services still validate signature/JWKS/scopes.
+Facebook users have no `customer_id` attribute, so the gateway provisions a
+numeric customer id from the Keycloak `sub`, exactly like a self-registered
+user.
+
+#### 1. Create a Meta app
+
+1. Open <https://developers.facebook.com/apps> and create an app
+   (use case **Other** → type **Consumer**).
+2. Add the **Facebook Login** product, choose **Web**.
+3. In **Facebook Login → Settings**, set:
+   - **Valid OAuth Redirect URIs**:
+     `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint`
+   - **Enforce HTTPS**: off for this local HTTP demo.
+   - **Strict Mode**: on, with the exact URI above.
+4. In **App settings → Basic**, add `springbootcloud.local` as an **App
+   Domain**, then copy the **App ID** and **App Secret**.
+5. While the app is in **Development** mode, only app admins/testers can log
+   in. Add testers, or switch the app to **Live**.
+
+> Facebook normally requires HTTPS for OAuth redirects. Turn off **Enforce
+> HTTPS** for this local HTTP demo. If your app forces HTTPS, expose Keycloak
+> through an HTTPS tunnel/reverse proxy and use
+> `https://<host>/realms/sbc/broker/facebook/endpoint`; then `KC_HOSTNAME`,
+> `OIDC_ISSUER_URI`, and the SPA authority must all use that HTTPS host.
+
+#### 2. Put the credentials in a Kubernetes Secret
+
+```powershell
+Copy-Item keycloak/facebook-secret.example.yaml keycloak/facebook-secret.yaml
+notepad keycloak/facebook-secret.yaml   # set the App ID / App Secret
+kubectl apply -f keycloak/facebook-secret.yaml
+kubectl -n keycloak rollout restart deployment/keycloak
+kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
+```
+
+`keycloak/facebook-secret.yaml` is git-ignored. `keycloak.yaml` defines
+`keycloak-facebook-defaults` with `SBC_FACEBOOK_ENABLED=false`, so the demo
+works without Facebook credentials and the login page simply has no Facebook
+button. The Secret overrides those defaults through `envFrom`; the restart
+re-imports `sbc-realm.json` with the real values. `sbc-realm.json` reads them
+through `${SBC_FACEBOOK_ENABLED}`, `${SBC_FACEBOOK_CLIENT_ID}`, and
+`${SBC_FACEBOOK_CLIENT_SECRET}` placeholders.
+
+Verify the pod sees them:
+
+```powershell
+kubectl -n keycloak exec deploy/keycloak -- env | Select-String SBC_FACEBOOK
+```
+
+#### 3. Sign in
+
+1. Open `http://127.0.0.1/` and click **Continue with Facebook** (direct
+   `kc_idp_hint=facebook`), or click **Sign in with Keycloak** and use the
+   **Continue with Facebook** button on the Keycloak login page.
+2. Authorize the Facebook app.
+3. On first login Keycloak runs its **first broker login** flow (review
+   profile) and creates a local Keycloak user linked to the Facebook identity.
+4. You land back in the SPA with normal Keycloak tokens; place an order and
+   verify that the response `customerId` is a large numeric id.
+
+The access token still has `iss=http://auth.springbootcloud.local/realms/sbc`
+and `aud=springbootcloud`; `sub` is the local Keycloak user id (a UUID), not
+the Facebook user id.
+
+#### Identity mapping and limits
+
+- Keycloak creates/links a local user on first broker login. `sub` is stable
+  only while the Keycloak database persists. This demo uses the in-memory
+  `start-dev` database, so **a Keycloak restart loses the link and generates a
+  new `sub`/numeric customer id** (previous orders will not belong to the new
+  Facebook login). Use PostgreSQL-backed Keycloak, or pre-create and link
+  users, if you need persistent Facebook identities.
+- Facebook users get the client's default scopes but **no realm `ADMIN`
+  role**. Assign roles/scopes explicitly in Keycloak if they need admin
+  endpoints.
+- To turn Facebook login off again, set `SBC_FACEBOOK_ENABLED: "false"` in the
+  Secret (or delete `keycloak-facebook`) and restart Keycloak.
+
 ## 4. Verify the token claims
 
 ```powershell
@@ -277,6 +369,10 @@ kind load docker-image --name my-cluster springbootcloud/api-gateway:latest
 | `500`/`504` for ~60–90s after restarting order-service | Gateway load-balancer still holds the old pod IP until Eureka evicts it. Wait, then retry. |
 | `customerId must be positive` | Old order-service image. Rebuild/load/restart order-service. |
 | `JSON parse error: Unexpected character ('i' ...)` | PowerShell stripped quotes; send the body with `--data-binary "@file"`. |
+| Facebook button missing | `keycloak-facebook` Secret missing, `SBC_FACEBOOK_ENABLED=false`, or Keycloak was not restarted after applying the Secret. Check `kubectl -n keycloak exec deploy/keycloak -- env | Select-String SBC_FACEBOOK`. |
+| Facebook `URL Blocked` / redirect error | The exact URI `http://auth.springbootcloud.local/realms/sbc/broker/facebook/endpoint` is not in **Valid OAuth Redirect URIs**, or **Enforce HTTPS** is on. |
+| Facebook `App not active` | Meta app is in Development mode; add the Facebook account as a tester or switch the app Live. |
+| Facebook login gets a new customer id after a Keycloak restart | In-memory Keycloak lost the broker link. Use a persistent Keycloak database for stable `sub`/`customer_id`. |
 
 ## 9. Production
 
