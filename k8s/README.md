@@ -529,6 +529,30 @@ replicas at most every 60 seconds to avoid flapping.
 > On PowerShell, inline JSON with `--patch` is often mangled. Put the JSON in a
 > file and use `--patch-file` instead, as the kind walkthrough does.
 
+### Real load test
+
+`hey` runs in the cluster and drives the gateway Service with a real JWT:
+
+```bash
+kubectl -n springbootcloud run load-hey --image=williamyeh/hey --restart=Never -- \
+  -z 90s -c 50 -q 4 -H "Authorization: Bearer $TOKEN" \
+  http://api-gateway:8080/api/catalog
+
+kubectl -n springbootcloud get hpa -w
+kubectl -n springbootcloud logs load-hey
+kubectl -n springbootcloud delete pod load-hey
+```
+
+Measured on a 12-core kind node with 50 virtual users: ~86 req/s, 100% HTTP
+`200`, p50 0.3–0.5 s. The gateway HPA went 2→4 and the order-service HPA 2→3
+(`SuccessfulRescale` events), i.e. the whole path scales, not just the gateway.
+
+The demo sets `requests.cpu: 100m` and `limits.cpu: 500m` on the Spring
+containers. Under load a pod uses up to 5× its request, so the HPA sees
+300–500% utilization and pins at `maxReplicas`. That is expected for a demo; for
+real capacity planning, set CPU requests close to the observed per-pod usage
+and then pick `maxReplicas` from the throughput you need.
+
 ## Troubleshooting
 
 ### `ImagePullBackOff` / `ErrImageNeverPull`

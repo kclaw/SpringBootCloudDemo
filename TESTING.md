@@ -454,6 +454,42 @@ Multi-replica outbox check (the relay uses `FOR UPDATE SKIP LOCKED`): keep
 Verified live: 6 orders with 2 replicas → `XLEN` delta 6, both pods published,
 each order notified once.
 
+### 8d. Load test + HPA (kind)
+
+`hey` runs inside the cluster so the target is the gateway Service. Get an
+`alice` token first with the `Get-SbcToken` helper from the start of section 8,
+then:
+
+```powershell
+$tok = $alice   # access_token from 9.2
+
+kubectl -n springbootcloud run load-hey --image=williamyeh/hey --restart=Never -- `
+  -z 90s -c 50 -q 4 -H "Authorization: Bearer $tok" `
+  http://api-gateway:8080/api/catalog
+
+# in another shell while it runs
+kubectl -n springbootcloud get hpa -w
+kubectl -n springbootcloud get pods -l 'app in (api-gateway,order-service)'
+kubectl -n springbootcloud describe hpa api-gateway | Select-String SuccessfulRescale
+
+kubectl -n springbootcloud logs load-hey | Select-Object -Last 25
+kubectl -n springbootcloud delete pod load-hey
+```
+
+Verified live on a 12-core kind node (all responses HTTP `200`, no 5xx):
+
+| Run | Load | Throughput | avg | p50 | p95 | p99 | Replicas |
+|---|---|---|---|---|---|---|---|
+| cold, includes scale-out | 50 VUs, 90s | 86.5 req/s | 555 ms | 485 ms | 1.30 s | 2.44 s | gateway 2→4, order 2→3 |
+| steady state | 50 VUs, 60s | 85.7 req/s | 541 ms | 300 ms | 1.90 s | 4.68 s | gateway 4, order 3 |
+
+Control plane confirmed `SuccessfulRescale ... cpu resource utilization above
+target` for both HPAs. Both Deployments reached `maxReplicas`, because the demo
+sets `requests.cpu: 100m` but `limits.cpu: 500m`: under load a pod burns up to
+5× its request, so utilization shows ~300–500% and the HPA saturates. Raise the
+requests (or limits) if you want the HPA to scale further/higher; the current
+numbers demonstrate the mechanism, not a capacity plan.
+
 ## Troubleshooting
 
 | Symptom | Check |
