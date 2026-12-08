@@ -8,6 +8,7 @@ import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -17,9 +18,14 @@ import java.util.Map;
 /**
  * Polling relay: reads unpublished rows and appends them to a Redis Stream.
  *
- * Delivery is at-least-once: if the process dies after XADD but before the
- * row is marked published, the event is sent again. Consumers must dedupe
- * by eventId.
+ * <p>Rows are claimed with {@code SELECT ... FOR UPDATE SKIP LOCKED} inside a
+ * transaction, so multiple order-service replicas can run this relay
+ * concurrently without publishing the same pending row. The price is that the
+ * row locks are held during the Redis write; keep the batch small.</p>
+ *
+ * <p>Delivery is still at-least-once: if the process dies after XADD but
+ * before the row is marked published, the event is sent again. Consumers must
+ * dedupe by eventId.</p>
  */
 @Component
 public class OutboxPublisher {
@@ -42,6 +48,7 @@ public class OutboxPublisher {
     }
 
     @Scheduled(fixedDelayString = "${outbox.publish-interval-ms:1000}")
+    @Transactional
     public void publishPending() {
         List<OutboxEventEntity> pending = outbox.findPending(PageRequest.of(0, batchSize));
         for (OutboxEventEntity event : pending) {

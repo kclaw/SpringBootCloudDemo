@@ -3,10 +3,11 @@
 This directory deploys the complete stack to Kubernetes:
 
 - Eureka discovery server
-- API gateway (2 replicas)
-- User service (2 replicas, so gateway load balancing is visible)
-- Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services)
-- Notification service (Redis Stream consumer)
+- API gateway (HorizontalPodAutoscaler 2–4 replicas)
+- User service (HorizontalPodAutoscaler 2–4 replicas, so gateway load balancing is visible)
+- Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services; HorizontalPodAutoscaler 1–3 replicas)
+- Notification service (Redis Stream consumer; HorizontalPodAutoscaler 1–3 replicas)
+- HorizontalPodAutoscalers driven by CPU utilization and the metrics API
 - PostgreSQL (replaces the local H2 file database)
 - Redis with AOF persistence
 - Ingress for `springbootcloud.local`
@@ -30,6 +31,8 @@ with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
 | `user-service.yaml` | User service `Deployment` + `Service` |
 | `order-service.yaml` | Order service `Deployment` + `Service` |
 | `notification-service.yaml` | Notification consumer `Deployment` + `Service` |
+| `hpa.yaml` | `HorizontalPodAutoscaler`s for the four Spring services |
+| `metrics-server.yaml` | metrics-server for kind/self-managed clusters (HPA metrics API) |
 | `ingress.yaml` | Optional NGINX ingress for the gateway |
 | `kind-config.yaml` | kind cluster with host ports 80/443 for the ingress |
 | `Dockerfile` | One generic multi-stage image build for every module |
@@ -38,10 +41,11 @@ with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
 ## Prerequisites
 
 - Docker (or another container builder)
-- `kubectl` 1.27+
+- `kubectl` 1.27+ (the HPAs use `autoscaling/v2`)
 - A Kubernetes cluster: Docker Desktop, minikube, kind, or a real cluster
 - A default `StorageClass`, because Redis and PostgreSQL use PVCs
 - About 3 GiB of free memory for the default requests/limits
+- metrics-server (or another metrics API) if you want the HPAs to act
 - Optional: an NGINX ingress controller if you want to use `ingress.yaml`
 
 The manifests request roughly 2.2 GiB of memory and cap the stack at roughly
@@ -121,11 +125,31 @@ images:
 
 ## Deploy
 
+The HPAs read the metrics API. Install metrics-server first; the bundled
+manifest is the upstream one with `--kubelet-insecure-tls`, which kind needs
+because its kubelet certificates are self-signed:
+
+```bash
+kubectl apply -f k8s/metrics-server.yaml
+kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+kubectl top nodes
+```
+
+`kubectl top nodes` must return numbers; if it still says `Metrics API not
+available`, wait a few seconds and retry.
+
+> minikube: `minikube addons enable metrics-server` instead.
+> Docker Desktop: enable **Metrics Server** in the Kubernetes settings.
+> Managed clusters normally ship it already; skip this step.
+
+Then deploy the application:
+
 ```bash
 kubectl apply -k k8s
 ```
 
-Watch startup:
+The four HPAs in `k8s/hpa.yaml` scale on CPU. They are included in the
+kustomization, so this single apply creates them as well. Watch startup:
 
 ```bash
 kubectl -n springbootcloud get pods -w
@@ -145,8 +169,23 @@ Check everything:
 
 ```bash
 kubectl -n springbootcloud get deploy,statefulset,svc,pvc,ingress
+kubectl -n springbootcloud get hpa
 kubectl -n springbootcloud get pods
 ```
+
+Expected HPA output (the exact percentage depends on load):
+
+```text
+NAME                   REFERENCE                         TARGETS        MINPODS   MAXPODS   REPLICAS
+api-gateway            Deployment/api-gateway            cpu: 2%/70%    2         4         2
+notification-service   Deployment/notification-service   cpu: 22%/70%   1         3         1
+order-service          Deployment/order-service          cpu: 17%/70%   1         3         1
+user-service           Deployment/user-service           cpu: 2%/70%    2         4         2
+```
+
+`TARGETS` showing `<unknown>` means the metrics API is missing or too fresh;
+see the metrics-server step above. The Deployments have no `replicas` field:
+after the first apply the HPAs own the replica count.
 
 ## Access the gateway
 
@@ -441,17 +480,54 @@ being killed before Spring Boot has finished starting.
 PostgreSQL and Redis use their own readiness/liveness checks. Init containers
 use `pg_isready` and `redis-cli PING`, not a raw TCP check.
 
-## Scaling notes
+## Autoscaling and scaling notes
 
-- `user-service` and `api-gateway` can be scaled freely.
-- `notification-service` can be scaled because all replicas join the same
-  Redis consumer group, but dedupe is in-memory in this demo.
-- Keep `order-service` at 1 replica unless the outbox relay claims rows with
-  `SELECT ... FOR UPDATE SKIP LOCKED` (or uses a leader election). Otherwise two
-  relays can publish the same pending row. Delivery is already at-least-once, so
-  consumers must dedupe by `eventId`.
-- PostgreSQL and Redis are single replicas here. Use managed services or
-  production-grade Helm charts for real workloads.
+`k8s/hpa.yaml` defines one CPU-based `HorizontalPodAutoscaler` per Spring
+service. Each targets **70% of the container's `resources.requests.cpu`**, so
+the requests in the Deployments must stay in place.
+
+| Deployment | Min | Max | Why it is safe to scale |
+|---|---|---|---|
+| `api-gateway` | 2 | 4 | Stateless: validates JWTs and proxies; no server-side session. |
+| `user-service` | 2 | 4 | Stateless: numeric customer ids are derived deterministically from the JWT `sub`. |
+| `order-service` | 1 | 3 | Shared PostgreSQL; the outbox relay claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so replicas do not publish the same row. |
+| `notification-service` | 1 | 3 | All replicas join the same Redis consumer group, which load-balances messages. Dedupe is in-memory in this demo, so a crash + replay can still duplicate a notification. |
+
+Not autoscaled here:
+
+- `eureka-server` is a single replica. Running 2+ requires peer-aware Eureka
+  configuration (`eureka.client.serviceUrl.defaultZone` pointing at the peers).
+- PostgreSQL and Redis are single-replica stateful workloads in this demo. Use
+  managed services or production-grade Helm charts for real workloads.
+
+The Deployments deliberately have **no `replicas` field**: the HPAs own the
+replica count, and re-applying the manifests will not fight them.
+
+### See a scale-out
+
+Force the gateway HPA to react by temporarily lowering its target, then watch
+the events and restore the target:
+
+```bash
+# scale up: target 1% of the CPU request instead of 70%
+kubectl -n springbootcloud patch hpa api-gateway --type=merge \
+  -p '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":1}}}]}}'
+
+kubectl -n springbootcloud get hpa api-gateway -w
+kubectl -n springbootcloud describe hpa api-gateway | tail -n 20
+kubectl -n springbootcloud get pods -l app=api-gateway
+
+# restore
+kubectl -n springbootcloud patch hpa api-gateway --type=merge \
+  -p '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":70}}}]}}'
+```
+
+The `describe` output should contain a `SuccessfulRescale` event. Scale-down is
+intentionally slow: the HPAs use a 300-second stabilization window and halve
+replicas at most every 60 seconds to avoid flapping.
+
+> On PowerShell, inline JSON with `--patch` is often mangled. Put the JSON in a
+> file and use `--patch-file` instead, as the kind walkthrough does.
 
 ## Troubleshooting
 
@@ -535,6 +611,8 @@ running on the host.
 
 ```bash
 kubectl delete -k k8s
+# optional: metrics-server is cluster-scoped and applied separately
+kubectl delete -f k8s/metrics-server.yaml
 ```
 
 This deletes the namespace and its PVCs. PostgreSQL and Redis data will be lost.
@@ -545,8 +623,9 @@ This deletes the namespace and its PVCs. PostgreSQL and Redis data will be lost.
 - [ ] Push versioned images and pin them in `kustomization.yaml`.
 - [ ] Move PostgreSQL and Redis to managed services or HA charts.
 - [ ] Replace `ddl-auto: update` with Flyway or Liquibase migrations.
-- [ ] Make the outbox relay safe for multiple replicas.
+- [x] Make the outbox relay safe for multiple replicas.
 - [ ] Persist consumer dedupe keys.
 - [ ] Run Eureka with 2+ replicas or switch to Kubernetes-native discovery.
-- [ ] Add NetworkPolicies, PodDisruptionBudgets, and HorizontalPodAutoscalers.
+- [x] Add HorizontalPodAutoscalers (`hpa.yaml`).
+- [ ] Add NetworkPolicies and PodDisruptionBudgets.
 - [ ] Add TLS to the ingress.

@@ -14,7 +14,12 @@ resources:
   - user-service.yaml
   - order-service.yaml
   - notification-service.yaml
+  - hpa.yaml
   - ingress.yaml
+
+# metrics-server is applied separately because its resources live in
+# kube-system and it installs cluster-scoped RBAC:
+#   kubectl apply -f k8s/metrics-server.yaml
 
 # Pin image versions here when you publish them to a registry.
 images:

@@ -7,7 +7,7 @@ Example stack showing:
 - **DDD / hexagonal architecture** inside `order-service`, modeled as an **e-commerce bounded context** with **domain services**
 - An **Anti-Corruption Layer (ACL)** between `order-service` and a legacy `user-service` API
 - A **transactional outbox** with **Redis Streams** (Redis via Docker Compose) and a consumer in `notification-service`
-- A **Kubernetes deployment** with Dockerfiles, Kustomize, PostgreSQL, probes, and an Ingress
+- A **Kubernetes deployment** with Dockerfiles, Kustomize, PostgreSQL, probes, an Ingress, and CPU-based **HorizontalPodAutoscalers**
 
 ## Modules
 
@@ -299,14 +299,25 @@ open http://localhost:8761
 A complete Kubernetes deployment lives in [`k8s/`](k8s/README.md). It includes
 Docker image builds, Deployments/Services for every module, PostgreSQL instead
 of the local H2 file, Redis with AOF persistence, probes, an Ingress, and
-Kustomize wiring.
+Kustomize wiring. CPU-based HorizontalPodAutoscalers scale the four Spring
+services (gateway 2–4, user 2–4, order 1–3, notification 1–3); `order-service`
+is safe to scale because its outbox relay claims rows with
+`SELECT … FOR UPDATE SKIP LOCKED`.
 
 ```bash
 # Build springbootcloud/*:latest images
 ./k8s/build-images.sh          # Windows: .\k8s\build-images.ps1
 
+# Metrics API for the HPAs (kind; use the minikube addon or a managed
+# metrics-server on other clusters)
+kubectl apply -f k8s/metrics-server.yaml
+kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+
 # Deploy
 kubectl apply -k k8s
+
+# Check autoscaling
+kubectl -n springbootcloud get hpa
 
 # Access through the gateway
 kubectl -n springbootcloud port-forward svc/api-gateway 8080:8080
@@ -319,9 +330,9 @@ setup, outbox failure testing, scaling constraints, and troubleshooting.
 ## Production notes
 
 - Replace H2 with PostgreSQL and keep order + outbox writes in one transaction.
-- Multiple publisher instances: claim rows with `SELECT ... FOR UPDATE SKIP LOCKED`
-  (or use a leader) so two relays do not publish the same row; consumers must
-  still dedupe because delivery is at-least-once.
+- The demo relay already claims rows with `SELECT ... FOR UPDATE SKIP LOCKED`,
+  so replicas do not publish the same row; consumers must still dedupe because
+  delivery is at-least-once.
 - Use Redis Streams with AOF (enabled in `docker-compose.yml`) and cap stream
   length (`MAXLEN`) plus periodic trimming.
 - Persist consumer dedupe keys; in-memory dedupe is demo-only.

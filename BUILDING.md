@@ -130,9 +130,15 @@ foreach ($img in $images) { kind load docker-image --name my-cluster "springboot
 
 ## 7. Deploy Keycloak and the application
 
-Deploy Keycloak first (it imports the `sbc` realm), then the app:
+Deploy Keycloak first (it imports the `sbc` realm), then the app. The HPAs need
+the metrics API, so install the bundled metrics-server first (kind uses
+self-signed kubelet certs, hence `--kubelet-insecure-tls` in the manifest):
 
 ```powershell
+kubectl apply -f k8s/metrics-server.yaml
+kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+kubectl top nodes   # must return numbers before the HPAs can act
+
 kubectl apply -k keycloak
 kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
 
@@ -149,8 +155,11 @@ Check:
 ```powershell
 kubectl -n keycloak get pods
 kubectl -n springbootcloud get pods
+kubectl -n springbootcloud get hpa
 kubectl -n springbootcloud get ingress
 ```
+
+`get hpa` should show `cpu: n%/70%` (not `<unknown>`) for all four HPAs.
 
 ## 8. (Optional) Configure local DNS
 
@@ -257,6 +266,38 @@ the same `iss`, `aud`, JWKS, scopes, and `customer_id`/`sub` ownership rules.
 disabled and the normal username/password and self-registration flows work
 unchanged. Full details, limits (in-memory Keycloak loses broker links on
 restart), and troubleshooting: [keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering).
+
+### 9.5 Autoscaling
+
+```powershell
+kubectl -n springbootcloud get hpa
+kubectl -n springbootcloud describe hpa api-gateway
+```
+
+Four HPAs target 70% CPU (`api-gateway`/`user-service` 2–4 replicas,
+`order-service`/`notification-service` 1–3). To force a visible scale-out
+without a load generator, temporarily lower the gateway target to 1%:
+
+```powershell
+'{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":1}}}]}}' |
+  Set-Content "$env:TEMP\hpa-scale.json" -NoNewline -Encoding ascii
+kubectl -n springbootcloud patch hpa api-gateway --type=merge --patch-file "$env:TEMP\hpa-scale.json"
+
+kubectl -n springbootcloud get hpa api-gateway -w
+```
+
+In another shell, check for the `SuccessfulRescale` event and the new pods:
+
+```powershell
+kubectl -n springbootcloud describe hpa api-gateway | Select-Object -Last 20
+kubectl -n springbootcloud get pods -l app=api-gateway
+```
+
+Restore the 70% target afterwards (same patch file, `averageUtilization` 70).
+Scale-down waits 300 seconds, so the replica count stays high for a few
+minutes. `order-service` is safe to scale because its outbox relay claims rows
+with `FOR UPDATE SKIP LOCKED`; `notification-service` replicas share the Redis
+consumer group.
 
 ## 10. Useful endpoints
 

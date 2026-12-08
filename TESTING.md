@@ -423,6 +423,37 @@ Expected: stream grows, group `notification-group` lag `0`, notification logs
 show `OrderPlaced`/`OrderCancelled`, and the outbox query returns
 `<total>|0` (no unpublished rows).
 
+### 8c. Autoscaling (kind)
+
+The HPAs need the metrics API:
+
+```powershell
+kubectl apply -f k8s/metrics-server.yaml
+kubectl -n kube-system rollout status deployment/metrics-server --timeout=180s
+kubectl top nodes
+```
+
+Then check the autoscalers:
+
+```powershell
+kubectl -n springbootcloud get hpa
+```
+
+Expected: four HPAs with `TARGETS` like `cpu: 2%/70%` (not `<unknown>`).
+To force a visible scale-out and restore the target afterwards, see
+[k8s/README.md Autoscaling](k8s/README.md#autoscaling-and-scaling-notes).
+
+Multi-replica outbox check (the relay uses `FOR UPDATE SKIP LOCKED`): keep
+`order-service` at 2+ replicas, place N orders, then verify:
+
+- `XLEN orders:events` grows by exactly N (no duplicate publishes).
+- Each `orderId` appears exactly once in the notification logs.
+- `kubectl logs -l app=order-service` shows `Published outbox event` lines from
+  more than one pod.
+
+Verified live: 6 orders with 2 replicas → `XLEN` delta 6, both pods published,
+each order notified once.
+
 ## Troubleshooting
 
 | Symptom | Check |

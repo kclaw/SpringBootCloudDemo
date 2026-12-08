@@ -6,7 +6,7 @@ metadata:
   labels:
     app: notification-service
 spec:
-  replicas: 1
+  # Replicas are managed by the HorizontalPodAutoscaler (k8s/hpa.yaml).
   selector:
     matchLabels:
       app: notification-service
