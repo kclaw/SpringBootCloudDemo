@@ -467,6 +467,11 @@ then:
 ```powershell
 $tok = $alice   # access_token from 9.2
 
+# The load test reuses one token at ~200 req/s. That would share a single
+# 10 req/s bucket, so turn the limiter off while measuring HPA scale-out.
+kubectl -n springbootcloud set env deploy/api-gateway RATE_LIMIT_ENABLED=false
+kubectl -n springbootcloud rollout status deploy/api-gateway
+
 kubectl -n springbootcloud run load-hey --image=williamyeh/hey --restart=Never -- `
   -z 90s -c 50 -q 4 -H "Authorization: Bearer $tok" `
   http://api-gateway:8080/api/catalog
@@ -478,7 +483,14 @@ kubectl -n springbootcloud describe hpa api-gateway | Select-String SuccessfulRe
 
 kubectl -n springbootcloud logs load-hey | Select-Object -Last 25
 kubectl -n springbootcloud delete pod load-hey
+
+# Restore the limiter from the ConfigMap after the test.
+kubectl -n springbootcloud set env deploy/api-gateway RATE_LIMIT_ENABLED-
+kubectl -n springbootcloud rollout status deploy/api-gateway
 ```
+
+The numbers below were measured with rate limiting disabled, so they reflect
+HPA scale-out rather than the limiter:
 
 Verified live on a 12-core kind node (all responses HTTP `200`, no 5xx):
 
@@ -494,11 +506,55 @@ sets `requests.cpu: 100m` but `limits.cpu: 500m`: under load a pod burns up to
 requests (or limits) if you want the HPA to scale further/higher; the current
 numbers demonstrate the mechanism, not a capacity plan.
 
+## 9. Rate limiting: `429` when the bucket is empty
+
+The gateway keeps a Redis token bucket per route and per user. With the defaults
+(`10` req/s replenish, burst `20`) a burst from one user eventually gets `429`.
+Reuse `$alice` (an access token from section 8), then fire 40 requests:
+
+```powershell
+1..40 | ForEach-Object {
+  try {
+    $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1/api/catalog `
+      -Headers @{ Authorization = "Bearer $alice" }
+    "{0} remaining={1}" -f $r.StatusCode, $r.Headers['X-RateLimit-Remaining']
+  } catch {
+    $resp = $_.Exception.Response
+    "{0} remaining={1}" -f [int]$resp.StatusCode, $resp.Headers['X-RateLimit-Remaining']
+  }
+}
+```
+
+Expected: the first requests return `200` with a falling
+`X-RateLimit-Remaining`, then responses become `429` with a `Retry-After`
+header and a JSON body:
+
+```json
+{"timestamp":"...","status":429,"error":"Too Many Requests","message":"Rate limit exceeded. Retry after 1 second(s).","path":"/api/catalog"}
+```
+
+Wait about a second and a request succeeds again as the bucket refills. The
+limit is per user: repeat with a different token and that user still has a full
+bucket (proves one user cannot exhaust another's quota).
+
+Notes:
+
+- Requests without a valid token stop at `401` (security) and do not consume the
+  bucket.
+- `/actuator/health/**` is never throttled, so Kubernetes probes keep passing.
+- If Redis is down the limiter **fails open** (logs a warning and forwards), so
+  the API stays usable and the outbox guarantee in section 4 still holds;
+  limiting is best-effort.
+- Tune the budget with `RATE_LIMIT_*`: `k8s/configmap.yaml` in the cluster, or
+  environment variables for `mvn spring-boot:run`. See
+  [README.md Rate limiting](README.md#rate-limiting).
+
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
 | `503` from gateway | Service not registered yet: open Eureka `:8761`, wait, retry |
+| `429 Too Many Requests` | Expected per-user/route token bucket empty: wait for `Retry-After` or raise `RATE_LIMIT_REPLENISH_RATE`/`RATE_LIMIT_BURST_CAPACITY` |
 | `404` on `/legacy/users/{id}` | Running an old `user-service` build: rebuild and restart it |
 | `Connection refused` on order placement | Redis stopped: `docker compose start redis` |
 | Notifications stay empty | `notification-service` log must show `Listening to Redis Stream orders:events`; check `XINFO GROUPS` |

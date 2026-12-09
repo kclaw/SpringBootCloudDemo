@@ -15,6 +15,15 @@ spring:
           audiences: ${OIDC_AUDIENCE:springbootcloud}
   application:
     name: api-gateway
+  # Redis is used for the distributed request-rate limiter. In Kubernetes
+  # REDIS_HOST/REDIS_PORT come from k8s/configmap.yaml.
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # Keep a Redis outage from hanging API requests for the default 60s.
+      timeout: 2s
+      connect-timeout: 2s
   cloud:
     gateway:
       discovery:
@@ -57,6 +66,16 @@ spring:
       cache:
         enabled: true
         ttl: 35s
+
+# Distributed token-bucket rate limit, per route and per identity.
+# replenish-rate = sustained requests/second, burst-capacity = bucket size.
+# Override with RATE_LIMIT_* env vars; set RATE_LIMIT_ENABLED=false to disable.
+app:
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    replenish-rate: ${RATE_LIMIT_REPLENISH_RATE:10}
+    burst-capacity: ${RATE_LIMIT_BURST_CAPACITY:20}
+    requested-tokens: ${RATE_LIMIT_REQUESTED_TOKENS:1}
 
 eureka:
   client:

@@ -8,6 +8,13 @@ data:
   EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
   REDIS_HOST: redis
   REDIS_PORT: "6379"
+  # API gateway token-bucket limit, per route and per user (see
+  # api-gateway/src/main/resources/application.yml). Set RATE_LIMIT_ENABLED
+  # to "false" and re-roll the gateway pods to disable limiting.
+  RATE_LIMIT_ENABLED: "true"
+  RATE_LIMIT_REPLENISH_RATE: "10"
+  RATE_LIMIT_BURST_CAPACITY: "20"
+  RATE_LIMIT_REQUESTED_TOKENS: "1"
   MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
   SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/orders
   SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver

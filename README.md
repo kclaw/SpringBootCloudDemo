@@ -7,6 +7,7 @@ Example stack showing:
 - **DDD / hexagonal architecture** inside `order-service`, modeled as an **e-commerce bounded context** with **domain services**
 - An **Anti-Corruption Layer (ACL)** between `order-service` and a legacy `user-service` API
 - A **transactional outbox** with **Redis Streams** (Redis via Docker Compose) and a consumer in `notification-service`
+- **Redis-backed traffic limiting** at the gateway: a token bucket per route and per user that returns `429 Too Many Requests` with `Retry-After`
 - A **Kubernetes deployment** with Dockerfiles, Kustomize, a separate static frontend, PostgreSQL, probes, an Ingress, and CPU-based **HorizontalPodAutoscalers**
 
 ## Modules
@@ -19,7 +20,7 @@ Example stack showing:
 | `user-service` | 8081 / 8082 | Sample downstream service (also exposes a "legacy" API) |
 | `order-service` | 8083 | E-commerce domain (Order + Product, pricing & stock domain services), ACL, transactional outbox, H2/PostgreSQL |
 | `notification-service` | 8084 | Redis Stream consumer (read model / notification feed) |
-| Redis | 6379 | Event broker (Docker Compose) |
+| Redis | 6379 | Event broker + gateway rate-limit counters (Docker Compose) |
 | RedisInsight | 5540 | Optional Redis UI (Docker Compose) |
 
 ## Architecture
@@ -44,6 +45,39 @@ Eureka :8761  (all services register here)
 
 The frontend is a separate codebase (`frontend/`) and a separate Deployment.
 `api-gateway` only handles `/api/**`; it serves no HTML and runs no login flow.
+
+## Rate limiting
+
+`api-gateway` applies a **Redis-backed token bucket** to every routed `/api/**`
+request (`RateLimitFilter` + `RedisRateLimiter`). The bucket key is
+`<routeId>:<user>` (or the client IP when unauthenticated), so a noisy user only
+drains their own quota for that route, and all gateway replicas share the same
+counters in Redis.
+
+Defaults (overridable with the env vars shown):
+
+| Setting | Env var | Default | Meaning |
+|---|---|---|---|
+| `app.rate-limit.enabled` | `RATE_LIMIT_ENABLED` | `true` | Turn limiting on/off |
+| `app.rate-limit.replenish-rate` | `RATE_LIMIT_REPLENISH_RATE` | `10` | Sustained requests/second per key |
+| `app.rate-limit.burst-capacity` | `RATE_LIMIT_BURST_CAPACITY` | `20` | Bucket size (allowed burst) |
+| `app.rate-limit.requested-tokens` | `RATE_LIMIT_REQUESTED_TOKENS` | `1` | Tokens consumed per request |
+
+When the bucket is empty the gateway returns:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1
+Content-Type: application/json
+
+{"timestamp":"...","status":429,"error":"Too Many Requests","message":"Rate limit exceeded. Retry after 1 second(s).","path":"/api/catalog"}
+```
+
+Actuator health/liveness endpoints are never throttled, so Kubernetes probes
+keep working. If Redis is unreachable the limiter **fails open**: it logs a
+warning and lets the request through, so a cache outage does not become an API
+outage (the outbox path is likewise designed to survive a Redis outage).
+Configure limits in [`k8s/configmap.yaml`](k8s/configmap.yaml) for the cluster.
 
 ## DDD structure in `order-service`
 

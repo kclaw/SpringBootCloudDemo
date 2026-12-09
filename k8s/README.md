@@ -3,7 +3,7 @@
 This directory deploys the complete stack to Kubernetes:
 
 - Eureka discovery server
-- API gateway (API-only, Bearer JWT; HorizontalPodAutoscaler 2–4 replicas)
+- API gateway (API-only, Bearer JWT, Redis-backed per-user rate limiting; HorizontalPodAutoscaler 2–4 replicas)
 - Static frontend (nginx SPA Deployment, 2 replicas)
 - User service (HorizontalPodAutoscaler 2–4 replicas, so gateway load balancing is visible)
 - Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services; HorizontalPodAutoscaler 1–3 replicas)
@@ -471,6 +471,10 @@ All runtime configuration is in `k8s/configmap.yaml`:
 | `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE` | `http://eureka-server:8761/eureka/` |
 | `EUREKA_INSTANCE_PREFER_IP_ADDRESS` | `true` |
 | `REDIS_HOST` / `REDIS_PORT` | `redis` / `6379` |
+| `RATE_LIMIT_ENABLED` | `true` (gateway token bucket on/off) |
+| `RATE_LIMIT_REPLENISH_RATE` | `10` (requests/second per route+user) |
+| `RATE_LIMIT_BURST_CAPACITY` | `20` (bucket size) |
+| `RATE_LIMIT_REQUESTED_TOKENS` | `1` (tokens per request) |
 | `SPRING_DATASOURCE_URL` | `jdbc:postgresql://postgres:5432/orders` |
 | `SPRING_DATASOURCE_DRIVER_CLASS_NAME` | `org.postgresql.Driver` |
 | `SPRING_DATASOURCE_USERNAME` | `orders` |
@@ -487,6 +491,25 @@ After editing configuration:
 kubectl apply -k k8s
 kubectl -n springbootcloud rollout restart deploy/order-service deploy/notification-service
 ```
+
+## Rate limiting
+
+`api-gateway` enforces a Redis token bucket per route and per user (key
+`<routeId>:<user>`, or the client IP for unauthenticated calls). Because the
+counters live in Redis, the limit is shared across all gateway replicas.
+Override the budget with the `RATE_LIMIT_*` keys in `configmap.yaml`, then roll
+only the gateway:
+
+```bash
+kubectl apply -k k8s
+kubectl -n springbootcloud rollout restart deploy/api-gateway
+```
+
+When a bucket is empty the gateway returns `429 Too Many Requests` with
+`Retry-After` and a JSON body; it never forwards the request to a backend. If
+Redis is unavailable the limiter **fails open** (logs a warning and forwards),
+so Redis is not a hard dependency for the API. Health probes are served by a
+different handler mapping and are never throttled.
 
 ## Health probes
 
