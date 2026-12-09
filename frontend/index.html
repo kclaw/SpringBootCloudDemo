@@ -77,6 +77,9 @@
         authority: 'http://localhost/realms/sbc',
         clientId: 'springbootcloud',
         redirectUri: window.location.origin + '/',
+        // Same-origin by default (the Ingress sends /api to the gateway).
+        // For a standalone dev server, set this to e.g. 'http://localhost:8080'.
+        apiBase: '',
         // `profile`/`email` are not defined client scopes in this demo realm; the
         // `springbootcloud` client has mappers that put preferred_username/name
         // in the tokens, so we only request scopes that actually exist.
@@ -180,7 +183,7 @@
       }
 
       async function api(path, options = {}, token) {
-        const res = await fetch(path, {
+        const res = await fetch(CONFIG.apiBase + path, {
           ...options,
           headers: { 'Content-Type': 'application/json', ...(options.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
         });

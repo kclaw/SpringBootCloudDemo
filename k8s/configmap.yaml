@@ -22,14 +22,3 @@ data:
   # public name, and the token `iss` is still validated against OIDC_ISSUER_URI.
   OIDC_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
   OIDC_AUDIENCE: springbootcloud
-  # Optional redirect BFF (Authorization Code) on the gateway. The React SPA is
-  # the active path (public client + PKCE), but these keep `oauth2Login`
-  # available if you switch back. authorization-uri is browser-facing; the
-  # token/jwks/userinfo endpoints are server-side and use the in-cluster name.
-  OIDC_BFF_CLIENT_ID: springbootcloud-bff
-  OIDC_BFF_AUTH_URI: http://localhost/realms/sbc/protocol/openid-connect/auth
-  OIDC_BFF_TOKEN_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/token
-  OIDC_BFF_JWKS_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs
-  OIDC_BFF_USERINFO_URI: http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/userinfo
-  # JIT customer provisioning endpoint on user-service (in-cluster only).
-  USER_SERVICE_URL: http://user-service

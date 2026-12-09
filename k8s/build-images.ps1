@@ -24,6 +24,13 @@ try {
             throw "Docker build failed for $service"
         }
     }
+
+    Write-Host "Building springbootcloud/frontend:latest ..." -ForegroundColor Cyan
+    docker build -f frontend/Dockerfile -t "springbootcloud/frontend:latest" .
+    if ($LASTEXITCODE -ne 0) {
+        throw "Docker build failed for frontend"
+    }
+
     Write-Host "All images built." -ForegroundColor Green
 }
 finally {

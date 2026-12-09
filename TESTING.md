@@ -37,6 +37,9 @@ cd api-gateway;          mvn spring-boot:run
 cd user-service;         mvn spring-boot:run
 cd order-service;        mvn spring-boot:run
 cd notification-service; mvn spring-boot:run
+# The frontend is static code (frontend/), not a Spring service. Serve it through
+# a proxy so /api stays same-origin with the page (http-server proxies misses).
+npx http-server frontend -p 3000 -P http://localhost:8080
 ```
 
 Wait until Eureka shows all services:
@@ -248,9 +251,10 @@ validation fails unless you point `OIDC_*` at a matching issuer. The verified
 setup is the kind stack with the bundled Keycloak (see
 [`keycloak/README.md`](keycloak/README.md)).
 
-Keycloak and the gateway are exposed through the nginx Ingress on port 80.
-Keycloak is on `http://localhost/` (no hosts entry needed) and the SPA is on
-`http://127.0.0.1/`. Optionally add `127.0.0.1 springbootcloud.local` to
+Keycloak, the static SPA, and the gateway are exposed through the nginx Ingress on
+port 80. Keycloak is on `http://localhost/` (no hosts entry needed); the SPA is
+on `http://127.0.0.1/` and `/api/**` on the same origin goes to the gateway.
+Optionally add `127.0.0.1 springbootcloud.local` to
 `C:\Windows\System32\drivers\etc\hosts` (as Administrator) to use the
 `springbootcloud.local` SPA host too.
 
@@ -262,8 +266,8 @@ kubectl apply -k k8s
 kubectl -n keycloak rollout status deployment/keycloak --timeout=300s
 ```
 
-No port-forward is required. The gateway stays on `http://127.0.0.1/`; Keycloak
-is on `http://localhost/`.
+No port-forward is required. The SPA is on `http://127.0.0.1/` (served by the
+`frontend` Service, not the gateway); Keycloak is on `http://localhost/`.
 
 Get tokens (alice = customer 7 + `ADMIN`, bob = customer 8, no admin):
 

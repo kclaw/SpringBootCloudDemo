@@ -2,7 +2,6 @@ package com.example.apigateway.security;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -13,12 +12,6 @@ import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
-import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
-import org.springframework.security.oauth2.client.ReactiveOAuth2AuthorizedClientManager;
-import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
-import org.springframework.security.oauth2.core.OAuth2AccessToken;
-import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -29,23 +22,20 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Gateway BFF filter. For every routed request it:
+ * API gateway filter. For every routed Bearer request it:
  *
  * <ol>
  *   <li>strips any client-supplied {@code X-Customer-Id} (never trusted),</li>
- *   <li>relays the session's access token as a Bearer token (browser login),
- *       or leaves the incoming Bearer token in place (API clients),</li>
+ *   <li>keeps the incoming Bearer token in place,</li>
  *   <li>uses the token's {@code customer_id} claim when present, otherwise
  *       asks user-service to map the token's {@code sub} to a stable numeric
  *       customer id (JIT provisioning, cached per subject),</li>
  *   <li>forwards the result as {@code X-Customer-Id} to the backend.</li>
  * </ol>
  *
- * <p>It replaces Spring Cloud Gateway's {@code TokenRelay} filter, which in
- * this version mutates the request through {@code ServerHttpRequest.mutate()}.
- * That delegates to the original (read-only) headers and throws
- * {@code UnsupportedOperationException} once the exchange has been decorated
- * here. Building the headers ourselves keeps the request fully mutable.</p>
+ * <p>The gateway is API-only: there is no browser session or authorized-client
+ * repository here. The SPA logs in directly with Keycloak (PKCE) and sends the
+ * Bearer token itself.</p>
  *
  * <p>Backends are ClusterIP-only and order-service only trusts this header
  * after the gateway has stripped any inbound value; see
@@ -59,39 +49,29 @@ public class CustomerProvisioningFilter implements GlobalFilter, Ordered {
     private static final Logger log = LoggerFactory.getLogger(CustomerProvisioningFilter.class);
 
     private final WebClient userService;
-    private final ObjectProvider<ReactiveOAuth2AuthorizedClientManager> clientManagerProvider;
     private final Map<String, Long> cache = new ConcurrentHashMap<>();
 
-    public CustomerProvisioningFilter(@Qualifier("userServiceClient") WebClient userService,
-                                      ObjectProvider<ReactiveOAuth2AuthorizedClientManager> clientManagerProvider) {
+    public CustomerProvisioningFilter(@Qualifier("userServiceClient") WebClient userService) {
         this.userService = userService;
-        this.clientManagerProvider = clientManagerProvider;
     }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         return ReactiveSecurityContextHolder.getContext()
                 .map(SecurityContext::getAuthentication)
-                .flatMap(auth -> Mono.zip(
-                        resolveCustomerId(auth).defaultIfEmpty(0L),
-                        resolveAccessToken(auth).defaultIfEmpty("")))
-                .map(tuple -> forward(exchange, tuple.getT1(), tuple.getT2()))
+                .flatMap(auth -> resolveCustomerId(auth)
+                        .defaultIfEmpty(0L)
+                        .map(customerId -> forward(exchange, customerId, accessToken(auth))))
                 .defaultIfEmpty(forward(exchange, 0L, ""))
                 .flatMap(chain::filter);
     }
 
     private Mono<Long> resolveCustomerId(Authentication auth) {
-        String sub = null;
-        Object claim = null;
-        if (auth instanceof JwtAuthenticationToken jwtAuth) {
-            sub = jwtAuth.getToken().getSubject();
-            claim = jwtAuth.getToken().getClaim("customer_id");
-        } else if (auth.getPrincipal() instanceof OidcUser oidc) {
-            sub = oidc.getSubject();
-            claim = oidc.getClaims().get("customer_id");
+        if (!(auth instanceof JwtAuthenticationToken jwtAuth)) {
+            return Mono.empty();
         }
-
-        Long fromClaim = asLong(claim);
+        String sub = jwtAuth.getToken().getSubject();
+        Long fromClaim = asLong(jwtAuth.getToken().getClaim("customer_id"));
         if (fromClaim != null) {
             return Mono.just(fromClaim);
         }
@@ -101,29 +81,10 @@ public class CustomerProvisioningFilter implements GlobalFilter, Ordered {
         return Mono.justOrEmpty(cache.get(sub)).switchIfEmpty(provision(sub));
     }
 
-    /**
-     * Bearer requests already carry their token; BFF sessions keep the token
-     * in the authorized-client repository. The manager loads it and refreshes
-     * it when necessary.
-     */
-    private Mono<String> resolveAccessToken(Authentication auth) {
-        if (auth instanceof JwtAuthenticationToken jwtAuth) {
-            return Mono.just(jwtAuth.getToken().getTokenValue());
-        }
-        if (auth instanceof OAuth2AuthenticationToken oauth) {
-            ReactiveOAuth2AuthorizedClientManager manager = clientManagerProvider.getIfAvailable();
-            if (manager == null) {
-                return Mono.empty();
-            }
-            OAuth2AuthorizeRequest request = OAuth2AuthorizeRequest
-                    .withClientRegistrationId(oauth.getAuthorizedClientRegistrationId())
-                    .principal(auth)
-                    .build();
-            return manager.authorize(request)
-                    .map(OAuth2AuthorizedClient::getAccessToken)
-                    .map(OAuth2AccessToken::getTokenValue);
-        }
-        return Mono.empty();
+    private static String accessToken(Authentication auth) {
+        return auth instanceof JwtAuthenticationToken jwtAuth
+                ? jwtAuth.getToken().getTokenValue()
+                : "";
     }
 
     private Mono<Long> provision(String sub) {

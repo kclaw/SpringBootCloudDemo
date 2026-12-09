@@ -3,7 +3,8 @@
 This directory deploys the complete stack to Kubernetes:
 
 - Eureka discovery server
-- API gateway (HorizontalPodAutoscaler 2–4 replicas)
+- API gateway (API-only, Bearer JWT; HorizontalPodAutoscaler 2–4 replicas)
+- Static frontend (nginx SPA Deployment, 2 replicas)
 - User service (HorizontalPodAutoscaler 2–4 replicas, so gateway load balancing is visible)
 - Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services; HorizontalPodAutoscaler 1–3 replicas)
 - Notification service (Redis Stream consumer; HorizontalPodAutoscaler 1–3 replicas)
@@ -14,7 +15,7 @@ This directory deploys the complete stack to Kubernetes:
 
 The application code stays the same. Kubernetes-specific values are supplied
 with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
-(PostgreSQL password).
+(PostgreSQL password). The frontend image is built from `frontend/Dockerfile`.
 
 ## Files
 
@@ -27,16 +28,18 @@ with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
 | `postgres.yaml` | PostgreSQL `StatefulSet` + `Service` |
 | `redis.yaml` | Redis `Deployment` + PVC + `Service` |
 | `eureka-server.yaml` | Eureka `Deployment` + `Service` |
-| `api-gateway.yaml` | Gateway `Deployment` + `Service` |
+| `api-gateway.yaml` | Gateway `Deployment` + `Service` (API-only) |
+| `frontend.yaml` | Static SPA `Deployment` + `Service` (nginx) |
 | `user-service.yaml` | User service `Deployment` + `Service` |
 | `order-service.yaml` | Order service `Deployment` + `Service` |
 | `notification-service.yaml` | Notification consumer `Deployment` + `Service` |
 | `hpa.yaml` | `HorizontalPodAutoscaler`s for the four Spring services |
 | `metrics-server.yaml` | metrics-server for kind/self-managed clusters (HPA metrics API) |
-| `ingress.yaml` | Optional NGINX ingress for the gateway |
+| `ingress.yaml` | Optional NGINX ingress for the SPA and the gateway |
 | `kind-config.yaml` | kind cluster with host ports 80/443 for the ingress |
-| `Dockerfile` | One generic multi-stage image build for every module |
-| `build-images.ps1` / `build-images.sh` | Build all five application images |
+| `Dockerfile` | One generic multi-stage image build for every Spring module |
+| `frontend/Dockerfile` | Static nginx image for the SPA (`frontend/`) |
+| `build-images.ps1` / `build-images.sh` | Build all five Spring images plus the frontend image |
 
 ## Prerequisites
 
@@ -73,6 +76,7 @@ The script builds these images:
 ```text
 springbootcloud/eureka-server:latest
 springbootcloud/api-gateway:latest
+springbootcloud/frontend:latest
 springbootcloud/user-service:latest
 springbootcloud/order-service:latest
 springbootcloud/notification-service:latest
@@ -84,6 +88,9 @@ Build one image manually:
 docker build -f k8s/Dockerfile \
   --build-arg MODULE=order-service --build-arg PORT=8083 \
   -t springbootcloud/order-service:latest .
+
+# The SPA has its own static Dockerfile:
+docker build -f frontend/Dockerfile -t springbootcloud/frontend:latest .
 ```
 
 The default Kubernetes manifests use `imagePullPolicy: IfNotPresent`, which
@@ -98,6 +105,7 @@ minikube, load each image:
 ```bash
 minikube image load springbootcloud/eureka-server:latest
 minikube image load springbootcloud/api-gateway:latest
+minikube image load springbootcloud/frontend:latest
 minikube image load springbootcloud/user-service:latest
 minikube image load springbootcloud/order-service:latest
 minikube image load springbootcloud/notification-service:latest
@@ -108,6 +116,7 @@ kind, load each image:
 ```bash
 kind load docker-image springbootcloud/eureka-server:latest
 kind load docker-image springbootcloud/api-gateway:latest
+kind load docker-image springbootcloud/frontend:latest
 kind load docker-image springbootcloud/user-service:latest
 kind load docker-image springbootcloud/order-service:latest
 kind load docker-image springbootcloud/notification-service:latest
@@ -161,8 +170,8 @@ Wait for the application deployments:
 kubectl -n springbootcloud wait \
   --for=condition=available \
   --timeout=300s \
-  deployment/eureka-server deployment/api-gateway deployment/user-service \
-  deployment/order-service deployment/notification-service
+  deployment/eureka-server deployment/api-gateway deployment/frontend \
+  deployment/user-service deployment/order-service deployment/notification-service
 ```
 
 Check everything:
@@ -184,32 +193,45 @@ user-service           Deployment/user-service           cpu: 2%/70%    2       
 ```
 
 `TARGETS` showing `<unknown>` means the metrics API is missing or too fresh;
-see the metrics-server step above. The Deployments have no `replicas` field:
-after the first apply the HPAs own the replica count.
+see the metrics-server step above. The four HPA-managed Deployments have no
+`replicas` field: after the first apply the HPAs own the replica count. The
+`frontend` Deployment is not autoscaled and keeps `replicas: 2`.
 
-## Access the gateway
+## Access the app
 
 With an ingress controller installed and `springbootcloud.local` in the hosts
 file, use `http://springbootcloud.local` and skip port forwarding. See
-[Ingress](#ingress) for the kind setup.
+[Ingress](#ingress) for the kind setup. `/` is the static SPA (`frontend`
+Service); `/api` is the gateway. The host-less rule also serves the SPA at
+`http://127.0.0.1/`.
 
-Otherwise, use port forwarding:
+For raw API checks (or if no ingress is installed), port-forward the gateway
+only:
 
 ```bash
 kubectl -n springbootcloud port-forward svc/api-gateway 8080:8080
 ```
 
-Then call the API through the gateway:
+Then call the API with a Bearer token. The gateway serves no HTML; the SPA is
+only available through the `frontend` Service/Ingress, which must share an
+origin with `/api`. To run the SPA locally against the forwarded gateway, use a
+static server that proxies `/api` (see the root README) and keep Keycloak
+reachable at `http://localhost/realms/sbc`.
+
+All `/api/**` calls need a Bearer token; set `TOKEN` first (see
+[`keycloak/README.md`](../keycloak/README.md) for a direct-access-grant example):
 
 ```bash
-curl http://localhost:8080/api/users/1
-curl http://localhost:8080/api/notifications
+TOKEN=<access_token>
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/users/1
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/notifications
 ```
 
 Place an order (customer 7 is active; `S` maps to `PLUS`):
 
 ```bash
 curl -X POST http://localhost:8080/api/orders \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"items":[{"productId":"keyboard","quantity":2},{"productId":"mouse","quantity":1}]}'
 ```
@@ -219,8 +241,9 @@ Expected: `201 Created`. Customer `7` is `PLUS`; catalog prices (keyboard 49.99,
 Read the seeded catalog and cancel:
 
 ```bash
-curl http://localhost:8080/api/catalog
-curl -X POST http://localhost:8080/api/orders/<orderId>/cancel -H "Content-Type: application/json" -d '{"reason":"test"}'
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/catalog
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  http://localhost:8080/api/orders/<orderId>/cancel -d '{"reason":"test"}'
 ```
 
 Eureka dashboard:
@@ -243,15 +266,16 @@ kubectl -n springbootcloud get ingress         # ADDRESS column must be filled
 kubectl -n ingress-nginx logs deploy/ingress-nginx-controller --tail=5
 ```
 
-The controller access log should show a line ending in ` 200` with
-`[springbootcloud-api-gateway-8080]`. A request for an unknown host returns
-`404` from the controller's default backend, which is also expected.
+The controller access log should show `[springbootcloud-frontend-80]` for `/`
+and `[springbootcloud-api-gateway-8080]` for `/api/...`. A request for an unknown
+host returns `404` from the controller's default backend, which is also
+expected.
 
 `ingress.yaml` also declares a host-less fallback rule, so
-`http://127.0.0.1/api/users/1` and `http://localhost/api/users/1` reach the
+`http://127.0.0.1/` serves the SPA and `http://127.0.0.1/api/users/1` reaches the
 gateway in local development. Remove that rule in a real environment and keep
-only the named host. The gateway has no route for `/`, so the root URL still
-returns 404; use one of the `/api/...` paths.
+only the named host. The gateway has no route for `/`, so the root URL is served
+by `frontend`; the raw API stays under `/api/...`.
 
 #### Generic cluster or minikube
 
@@ -324,7 +348,7 @@ Build and side-load the images, then apply the stack:
 
 ```bash
 ./k8s/build-images.sh
-for image in eureka-server api-gateway user-service order-service notification-service; do
+for image in eureka-server api-gateway frontend user-service order-service notification-service; do
   kind load docker-image --name my-cluster "springbootcloud/$image:latest"
 done
 kubectl apply -k k8s

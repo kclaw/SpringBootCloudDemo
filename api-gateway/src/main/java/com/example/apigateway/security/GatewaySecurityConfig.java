@@ -9,18 +9,17 @@ import org.springframework.security.web.server.SecurityWebFilterChain;
 import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
 
 /**
- * Spring Cloud Gateway as an OAuth2 Resource Server for a React SPA.
+ * Spring Cloud Gateway as an API-only OAuth2 Resource Server.
  *
- * <ul>
- *   <li>Browser SPA: authenticates with Keycloak using Authorization Code + PKCE
- *       (public client). The browser holds the access token and calls
- *       {@code /api/**} with {@code Authorization: Bearer ...}.</li>
- *   <li>API clients: same Bearer token path.</li>
- * </ul>
+ * <p>The gateway no longer serves web pages or runs a browser login flow. The
+ * React SPA is a separate static deployment ({@code frontend/}); it obtains a
+ * token from Keycloak with Authorization Code + PKCE (public client) and calls
+ * {@code /api/**} with {@code Authorization: Bearer ...}.</p>
  *
- * The gateway validates JWTs (issuer/audience/JWKS) and enforces authentication.
- * Scope/object-level checks are enforced by downstream services; the gateway also
- * JIT-provisions a numeric customer id for self-registered users.
+ * <p>The gateway validates JWTs (issuer/audience/JWKS) and enforces
+ * authentication on API calls. Scope/object-level checks are enforced by
+ * downstream services; the gateway also JIT-provisions a numeric customer id
+ * for self-registered users.</p>
  */
 @Configuration
 public class GatewaySecurityConfig {
@@ -28,11 +27,10 @@ public class GatewaySecurityConfig {
     @Bean
     SecurityWebFilterChain springSecurityFilterChain(ServerHttpSecurity http) {
         return http
-                // SPA sends Bearer tokens; no browser session cookie auth.
+                // Bearer-token API only: no browser session cookie auth.
                 .csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .authorizeExchange(exchange -> exchange
                         .pathMatchers("/actuator/health/**", "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
-                        .pathMatchers("/", "/index.html", "/favicon.ico", "/error", "/assets/**").permitAll()
                         // scopes / object-level checks are still enforced downstream
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()))
@@ -40,9 +38,7 @@ public class GatewaySecurityConfig {
                 .build();
     }
 
-    /**
-     * 401 for missing/invalid bearer token. The SPA handles login via Keycloak redirect.
-     */
+    /** 401 for missing/invalid bearer tokens; the SPA handles login itself. */
     private ServerAuthenticationEntryPoint unauthorized() {
         return (exchange, ex) -> {
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);

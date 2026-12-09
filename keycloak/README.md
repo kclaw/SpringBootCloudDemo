@@ -42,7 +42,6 @@ Import finished successfully
 | In-cluster JWKS | `http://keycloak.keycloak.svc.cluster.local:8080/realms/sbc/protocol/openid-connect/certs` |
 | Ingress host | `localhost` (nginx, port 80) |
 | Client | `springbootcloud` (public SPA: Authorization Code + PKCE; direct access grants on for tests) |
-| Client | `springbootcloud-bff` (confidential, Authorization Code; optional redirect BFF, not used by the SPA) |
 | Audience | `springbootcloud` (audience mapper) |
 | Scopes (default) | `orders.read`, `orders.write`, `orders.cancel`, `catalog.read`, `customer.read` |
 | Scopes (optional) | `orders.admin`, `users.read`, `notifications.read`, `offline_access` |
@@ -75,9 +74,10 @@ it as an internal header. Demo users 7/8 keep their explicit attribute.
 Both are exposed through the nginx Ingress on port 80 (no port-forward needed).
 
 - **Keycloak**: `http://localhost/` — no hosts entry required.
-- **SPA/gateway**: `http://127.0.0.1/` (the gateway Ingress has a host-less
+- **SPA**: `http://127.0.0.1/` (the `frontend` Ingress has a host-less
   rule) or `http://springbootcloud.local/` if you add
   `127.0.0.1 springbootcloud.local` to the hosts file as Administrator.
+  `/api/**` on the same origin is routed to `api-gateway`.
 
 Keycloak uses the `localhost` host **on purpose**: Facebook's legacy OAuth
 endpoint (`graph.facebook.com/oauth/authorize`, which Keycloak's built-in
@@ -88,8 +88,9 @@ On Windows `localhost` may resolve to `::1` while the ingress listens on IPv4
 only. Browsers normally fall back to `127.0.0.1`; if yours does not, map
 `localhost` to `127.0.0.1` in the hosts file.
 
-The SPA uses `window.location.origin + '/'` as its redirect URI, and all three
-origins are registered on the `springbootcloud` client.
+The SPA uses `window.location.origin + '/'` as its redirect URI. The deployment
+origins (`127.0.0.1`, `springbootcloud.local`, and `localhost`) are registered on
+the `springbootcloud` client, as is the local static dev server on port 3000.
 
 If you cannot edit the hosts file, use curl's `--resolve` for scripted checks:
 
@@ -105,8 +106,8 @@ curl.exe -s --resolve $resolve http://localhost/realms/sbc/.well-known/openid-co
 3. You are redirected to Keycloak, then back to `/` with an authorization code;
    the SPA exchanges it (PKCE, public client, no secret) for tokens
 4. Tokens stay in that browser tab (`sessionStorage`) and are sent as
-   `Authorization: Bearer` to the same-origin gateway; the SPA refreshes them
-   shortly before they expire
+   `Authorization: Bearer` to the same-origin gateway (`/api/**`); the SPA
+   refreshes them shortly before they expire
 5. The page can call `GET /api/catalog` and `POST /api/orders`
 
 This is real Keycloak SSO: other apps in realm `sbc` reuse the Keycloak session,
@@ -394,8 +395,5 @@ Replace all of this with a real IdP. Minimum for self-hosted Keycloak:
 DNS name, confidential clients + PKCE, no direct access grants, short token
 lifetimes, brute-force protection, and secrets from a secret manager.
 
-For the optional redirect BFF, replace the in-memory HTTP session with Spring
-Session + Redis (or sticky sessions with a shared session store), keep the client
-secret out of git, enable CSRF, and set `SameSite`/`Secure` cookies behind HTTPS.
 For the SPA, keep tokens in memory rather than `sessionStorage`/`localStorage`,
 add a strict CSP, and prefer short access-token lifetimes with refresh rotation.

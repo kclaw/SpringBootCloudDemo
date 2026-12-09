@@ -1,0 +1,62 @@
+# Static React SPA, deployed independently of the API gateway.
+#
+# The browser loads the SPA from this nginx Service and calls /api/** on the
+# same origin; the Ingress routes /api to api-gateway. Auth is Authorization
+# Code + PKCE performed entirely in the browser against Keycloak, so there are
+# no tokens or sessions on the server side.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: springbootcloud
+  labels:
+    app: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: frontend
+  template:
+    metadata:
+      labels:
+        app: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: springbootcloud/frontend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: springbootcloud
+spec:
+  selector:
+    app: frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -176,14 +176,16 @@
         "http://localhost/*",
         "http://localhost:8080/*",
         "http://localhost:8180/*",
+        "http://localhost:3000/*",
         "http://127.0.0.1/*",
+        "http://127.0.0.1:3000/*",
         "http://springbootcloud.local/*",
         "http://keycloak.local/*"
       ],
       "webOrigins": ["+"],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "http://localhost/*##http://127.0.0.1/*##http://springbootcloud.local/*"
+        "post.logout.redirect.uris": "http://localhost/*##http://localhost:3000/*##http://127.0.0.1/*##http://127.0.0.1:3000/*##http://springbootcloud.local/*"
       },
       "defaultClientScopes": [
         "orders.read",
@@ -256,99 +258,6 @@
             "id.token.claim": "true",
             "userinfo.token.claim": "true",
             "introspection.token.claim": "true"
-          }
-        },
-        {
-          "name": "subject",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-sub-mapper",
-          "consentRequired": false,
-          "config": {
-            "access.token.claim": "true",
-            "id.token.claim": "true",
-            "introspection.token.claim": "true"
-          }
-        },
-        {
-          "name": "realm-roles",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-realm-role-mapper",
-          "consentRequired": false,
-          "config": {
-            "claim.name": "realm_access.roles",
-            "jsonType.label": "String",
-            "multivalued": "true",
-            "access.token.claim": "true",
-            "id.token.claim": "false",
-            "introspection.token.claim": "true"
-          }
-        }
-      ]
-    },
-    {
-      "clientId": "springbootcloud-bff",
-      "name": "SpringBootCloud BFF (Authorization Code, optional redirect flow)",
-      "enabled": true,
-      "protocol": "openid-connect",
-      "publicClient": false,
-      "clientAuthenticatorType": "client-secret",
-      "secret": "bff-demo-secret-change-me",
-      "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": false,
-      "implicitFlowEnabled": false,
-      "serviceAccountsEnabled": false,
-      "authorizationServicesEnabled": false,
-      "consentRequired": false,
-      "redirectUris": [
-        "http://springbootcloud.local/login/oauth2/code/keycloak",
-        "http://localhost/login/oauth2/code/keycloak",
-        "http://127.0.0.1/login/oauth2/code/keycloak"
-      ],
-      "webOrigins": ["+"],
-      "attributes": {
-        "post.logout.redirect.uris": "http://springbootcloud.local/*"
-      },
-      "defaultClientScopes": [
-        "orders.read",
-        "orders.write",
-        "orders.cancel",
-        "catalog.read",
-        "customer.read"
-      ],
-      "optionalClientScopes": [
-        "orders.admin",
-        "users.read",
-        "notifications.read",
-        "offline_access"
-      ],
-      "protocolMappers": [
-        {
-          "name": "springbootcloud-audience",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-audience-mapper",
-          "consentRequired": false,
-          "config": {
-            "included.custom.audience": "springbootcloud",
-            "access.token.claim": "true",
-            "id.token.claim": "false",
-            "introspection.token.claim": "true"
-          }
-        },
-        {
-          "name": "customer-id",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-attribute-mapper",
-          "consentRequired": false,
-          "config": {
-            "user.attribute": "customer_id",
-            "claim.name": "customer_id",
-            "jsonType.label": "long",
-            "access.token.claim": "true",
-            "id.token.claim": "true",
-            "userinfo.token.claim": "true",
-            "introspection.token.claim": "true",
-            "multivalued": "false",
-            "aggregate.attrs": "false"
           }
         },
         {

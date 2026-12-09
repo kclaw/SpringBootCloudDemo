@@ -21,4 +21,7 @@ for service in "${!ports[@]}"; do
     .
 done
 
+echo "Building springbootcloud/frontend:latest ..."
+docker build -f frontend/Dockerfile -t springbootcloud/frontend:latest .
+
 echo "All images built."

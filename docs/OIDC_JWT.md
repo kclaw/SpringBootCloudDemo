@@ -6,13 +6,13 @@
 
 **OpenID Connect (OIDC)** is identity/authentication on top of OAuth2: issuer discovery, `openid`, standardized claims (`sub`, `iss`, `aud`, `exp`, `email`, `name`, roles), `id_token`, userinfo, and **JWKS**. **OAuth2** authorization and **JWT** token format are distinct. Here Spring acts as **OAuth2 Resource Server** validating **OAuth2 access tokens as JWT**; an external **OIDC provider** issues tokens. Spring does **not** implement the IdP.
 
-**Should you install OIDC?** Not a Spring `openid` dependency; **provide an OIDC issuer**. Spring dependencies added: `spring-boot-starter-security`, `spring-boot-starter-oauth2-resource-server` (+ `spring-security-test` for order-service tests). The **api-gateway** additionally uses `spring-boot-starter-oauth2-client` for an optional redirect BFF; the active browser path is a **React SPA** using Authorization Code + PKCE against Keycloak and Bearer tokens to the gateway. A **demo-only Keycloak** lives in [`keycloak/`](../keycloak/README.md) (realm `sbc` is imported from `keycloak/sbc-realm.json` on every start); it is not production configuration. 
+**Should you install OIDC?** Not a Spring `openid` dependency; **provide an OIDC issuer**. Spring dependencies added: `spring-boot-starter-security`, `spring-boot-starter-oauth2-resource-server` (+ `spring-security-test` for order-service tests). The **api-gateway** is API-only and runs only the resource server; the browser path is a **separate static React SPA** using Authorization Code + PKCE against Keycloak and Bearer tokens to the gateway. A **demo-only Keycloak** lives in [`keycloak/`](../keycloak/README.md) (realm `sbc` is imported from `keycloak/sbc-realm.json` on every start); it is not production configuration. 
 
 Use an existing IdP or self-host **Keycloak separately**. Keycloak is one provider, not OIDC itself. The bundled `keycloak/` manifests are for local end-to-end testing only: in-memory DB, HTTP, demo users. For unit tests use `spring-security-test` / test JWTs; **no production test token endpoint or hardcoded secret**. No OIDC = no runtime tokens = apps can't validate JWT; this implementation is not a demo-auth fallback. 
 
 ## Implemented
 
-- `api-gateway`: reactive `SecurityWebFilterChain`, `oauth2ResourceServer.jwt`, `anyExchange authenticated`, actuator health + `/` permitted. Serves the **React SPA** (public client `springbootcloud`, Authorization Code + PKCE); the browser sends `Authorization: Bearer <access_token>`, which the gateway validates. `oauth2Login` plumbing remains available for an optional redirect BFF but is not enabled on the main chain. `CustomerProvisioningFilter` strips any inbound `X-Customer-Id`, keeps the caller's token, and supplies a provisioned numeric customer id (see below). `csrf` disabled for this stateless Bearer demo; enable it if you switch to cookie sessions. 
+- `api-gateway`: reactive `SecurityWebFilterChain`, `oauth2ResourceServer.jwt`, `anyExchange authenticated`, actuator health permitted. It is **API-only**: it serves no HTML and runs no login flow. The **static frontend** (public client `springbootcloud`, Authorization Code + PKCE) sends `Authorization: Bearer <access_token>`, which the gateway validates. `CustomerProvisioningFilter` strips any inbound `X-Customer-Id`, keeps the caller's token, and supplies a provisioned numeric customer id (see below). `csrf` disabled for this stateless Bearer demo; enable it if you switch to cookie sessions. 
 - `order-service`: servlet `SecurityFilterChain`, `@EnableWebSecurity`, `@EnableMethodSecurity`, `@PreAuthorize`, scopes, object-level ownership, `SessionCreationPolicy.STATELESS`, `csrf` disabled. 
 - `user-service`, `notification-service`: same resource-server approach; `user-service` + `order-service` defense in depth. 
 - **`customerId` no longer trusted from `PlaceOrderRequest`.** `PlaceOrderRequest(List<Item> items)`. `OrderController` `@AuthenticationPrincipal Jwt`, `CustomerIdResolver`, constructs `PlaceOrderCommand` with **`CustomerId` from JWT**. 
@@ -57,20 +57,21 @@ Ingress `X-Forwarded-*` headers.
 The SPA client (`springbootcloud`) is **public** and uses **Authorization Code +
 PKCE (S256)**: no client secret ships to the browser. Its Valid Redirect URIs are
 `http://127.0.0.1/*`, `http://localhost/*`, and
-`http://springbootcloud.local/*` with `webOrigins: ["+"]` (origins derived from
-the redirect URIs) so the browser can call Keycloak's token endpoint cross-origin.
+`http://springbootcloud.local/*` (plus the local static dev server on port 3000)
+with `webOrigins: ["+"]` (origins derived from the redirect URIs) so the browser
+can call Keycloak's token endpoint cross-origin.
 Default scopes are only `orders.read`, `orders.write`, `orders.cancel`,
 `catalog.read`, `customer.read`; `orders.admin`, `users.read`,
 `notifications.read` are optional, so a browser user cannot self-grant admin by
 editing the authorization request.
 
-The confidential `springbootcloud-bff` client (`OIDC_BFF_*` in
-`k8s/configmap.yaml`, secret in `k8s/secret.yaml`) remains for the optional
-`oauth2Login` redirect BFF; the SPA does not use it. 
+The gateway is API-only: it serves no HTML and runs no `oauth2Login` flow. The
+SPA is a separate static deployment (`frontend/`) and is the only web entry
+point.
 
 ## Provider setup
 
-- Register resource/audience `springbootcloud`, app `springbootcloud-gateway` (Bearer), plus clients: public SPA `springbootcloud` (Authorization Code + PKCE; direct access grants for tests) and optional confidential `springbootcloud-bff` (redirect BFF).
+- Register resource/audience `springbootcloud`, app `springbootcloud-gateway` (Bearer), plus the public SPA `springbootcloud` (Authorization Code + PKCE; direct access grants for tests).
 - Browser: **React SPA → Keycloak Authorization Code + PKCE**, redirect back to the SPA origin, Bearer token to the gateway/API. API clients send `Authorization: Bearer <access_token>` too.
 - **Service-to-service**: currently order-service **forwards incoming `Authorization`** to `user-service` `/legacy/users/{id}`; `user-service` `/legacy/users/**` requires `SCOPE_customer.read`. Caller needs `orders.write` + `customer.read`. This is not a full `oauth2-client`; production recommendation: OAuth2 `client_credentials` `order-service`->`user-service`, `mTLS`, and don't blindly relay. **Not implemented.**
 - Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`. Roles separate. `openid` for OIDC identity; API requires OAuth2 access token. 
@@ -142,4 +143,4 @@ Note gateway strips `/api`; service-local `/orders`. **`customerId` in JSON igno
 
 ## Not implemented
 
-- The bundled `keycloak/` provider is **dev-only** (in-memory, HTTP, demo users, self-registration on, optional Facebook brokering whose links are lost with the in-memory DB); production needs a managed/HA IdP with a persistent DB, backups, HTTPS, and a reviewed Facebook app; no homegrown JWT issuer; the demo SPA keeps tokens in `sessionStorage` (XSS-sensitive) and CSRF is disabled on the Bearer API path; the optional BFF uses in-memory sessions (no Spring Session/Redis) and its client secret lives in a k8s Secret rather than an external manager; no **OAuth2 client-credentials `RestClient`** for order→user-service (forwarding incoming token currently); no mTLS; no Eureka JWT; no external secret manager; no k8s NetworkPolicy/TLS hardening in this security change.
+- The bundled `keycloak/` provider is **dev-only** (in-memory, HTTP, demo users, self-registration on, optional Facebook brokering whose links are lost with the in-memory DB); production needs a managed/HA IdP with a persistent DB, backups, HTTPS, and a reviewed Facebook app; no homegrown JWT issuer; the demo SPA keeps tokens in `sessionStorage` (XSS-sensitive) and CSRF is disabled on the Bearer API path; no **OAuth2 client-credentials `RestClient`** for order→user-service (forwarding incoming token currently); no mTLS; no Eureka JWT; no external secret manager; no k8s NetworkPolicy/TLS hardening in this security change.

@@ -1,6 +1,6 @@
 # Build & Demo Guide
 
-This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce microservices demo** locally: React SPA + API Gateway (BFF/resource server) + microservices + Eureka + PostgreSQL + Redis + Keycloak (OIDC), deployed to a local **kind** Kubernetes cluster.
+This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce microservices demo** locally: React SPA (`frontend/`) + API Gateway (resource server) + microservices + Eureka + PostgreSQL + Redis + Keycloak (OIDC), deployed to a local **kind** Kubernetes cluster.
 
 > Demo only. The bundled Keycloak uses `start-dev` (in-memory), demo users/passwords, HTTP, and sample secrets. Do not use as-is for production.
 
@@ -12,6 +12,7 @@ This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce micr
 - Transactional outbox → Redis Streams → notification consumer
 - OIDC/OAuth2 JWT security (no homegrown JWT)
 - React SPA login via **Authorization Code + PKCE** (Keycloak), Bearer token calls to the gateway
+- **Independent frontend deployment**: the SPA lives in `frontend/`, is served by its own nginx image, and `api-gateway` is API-only (no HTML/login)
 - Optional **Facebook login** brokered by Keycloak (same issuer, audience, scopes, and JWT validation)
 - Self-registration and JIT numeric `customer_id` provisioning (no `customerId` trusted from request body)
 - Object-level authorization (a user can only read/cancel their own order; admin scope can list all)
@@ -19,11 +20,15 @@ This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce micr
 ## Architecture
 
 ```text
-Browser (React SPA, PKCE)
-  -> http://127.0.0.1/                  (nginx ingress -> api-gateway)
-  -> http://localhost/  (nginx ingress -> Keycloak)
+Browser (React SPA in frontend/, PKCE)
+  -> http://127.0.0.1/                  (nginx ingress -> frontend, static nginx)
+  -> /api/**                            (nginx ingress -> api-gateway)
+  -> http://localhost/                  (nginx ingress -> Keycloak)
 
-api-gateway (Spring Cloud Gateway, JWT resource server, serves SPA)
+frontend (nginx, static)
+  -> serves index.html; the browser holds the Bearer token (sessionStorage)
+
+api-gateway (Spring Cloud Gateway, JWT resource server, API-only)
   -> /api/catalog, /api/orders  -> order-service   (PostgreSQL + outbox + read models)
   -> /api/users                 -> user-service    (ACL / JIT customer provisioning)
   -> /api/notifications         -> notification-service (Redis Stream consumer)
@@ -89,6 +94,7 @@ This builds:
 ```text
 springbootcloud/eureka-server:latest
 springbootcloud/api-gateway:latest
+springbootcloud/frontend:latest
 springbootcloud/user-service:latest
 springbootcloud/order-service:latest
 springbootcloud/notification-service:latest
@@ -124,7 +130,7 @@ kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller --ti
 kind nodes cannot see your host Docker images unless you load them:
 
 ```powershell
-$images = @('eureka-server','api-gateway','user-service','order-service','notification-service')
+$images = @('eureka-server','api-gateway','frontend','user-service','order-service','notification-service')
 foreach ($img in $images) { kind load docker-image --name my-cluster "springbootcloud/${img}:latest" }
 ```
 
@@ -148,6 +154,7 @@ kubectl -n springbootcloud rollout status deployment/user-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/order-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/notification-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/api-gateway --timeout=300s
+kubectl -n springbootcloud rollout status deployment/frontend --timeout=300s
 ```
 
 Check:
@@ -194,6 +201,9 @@ ipconfig /flushdns
 
 ### 9.1 Browser (React SPA + PKCE)
 
+The SPA is a separate static Deployment (`frontend/`); `/` is served by
+`frontend:80` and `/api` by `api-gateway:8080`.
+
 1. Open `http://127.0.0.1/` (or `http://springbootcloud.local/`).
 2. Click **Sign in with Keycloak**.
 3. Sign in with a demo user:
@@ -201,6 +211,10 @@ ipconfig /flushdns
    - `bob` / `password` (has `customer_id=8`, no admin)
 4. Click **Load catalog** (200) and **Place order** (201 + order details).
 5. Try **List orders (admin)**: `alice` gets 200; `bob` gets 403.
+
+The gateway is API-only: `http://127.0.0.1/index.html` or `/` on port 8080 is
+not a web UI, and there is no server-side login on the gateway. Only the
+`frontend` Service serves HTML.
 
 Self-registration:
 - Click **Create account**, register a new user, then sign in. The first order triggers JIT provisioning of a numeric `customer_id` (visible in the order response).
@@ -303,7 +317,7 @@ consumer group.
 
 | URL | Purpose |
 |---|---|
-| `http://127.0.0.1/` | React SPA (gateway) |
+| `http://127.0.0.1/` | React SPA (static `frontend` Deployment) |
 | `http://localhost/realms/sbc/.well-known/openid-configuration` | OIDC discovery |
 | `http://localhost/admin/master/console/` | Keycloak admin (`myadmin` / `CHANGE-ME-STRONG`) |
 | `http://localhost/realms/sbc/account/` | Keycloak user account console |

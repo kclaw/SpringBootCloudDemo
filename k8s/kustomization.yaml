@@ -11,6 +11,7 @@ resources:
   - postgres.yaml
   - eureka-server.yaml
   - api-gateway.yaml
+  - frontend.yaml
   - user-service.yaml
   - order-service.yaml
   - notification-service.yaml
@@ -26,6 +27,8 @@ images:
   - name: springbootcloud/eureka-server
     newTag: latest
   - name: springbootcloud/api-gateway
+    newTag: latest
+  - name: springbootcloud/frontend
     newTag: latest
   - name: springbootcloud/user-service
     newTag: latest

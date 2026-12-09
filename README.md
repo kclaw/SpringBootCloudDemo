@@ -2,19 +2,20 @@
 
 Example stack showing:
 
-- **Spring Cloud Gateway** as a single entry point
+- **Spring Cloud Gateway** as the API entry point (`/api/**`), with the React SPA deployed separately
 - **Eureka** service discovery + **Spring Cloud LoadBalancer** (round-robin)
 - **DDD / hexagonal architecture** inside `order-service`, modeled as an **e-commerce bounded context** with **domain services**
 - An **Anti-Corruption Layer (ACL)** between `order-service` and a legacy `user-service` API
 - A **transactional outbox** with **Redis Streams** (Redis via Docker Compose) and a consumer in `notification-service`
-- A **Kubernetes deployment** with Dockerfiles, Kustomize, PostgreSQL, probes, an Ingress, and CPU-based **HorizontalPodAutoscalers**
+- A **Kubernetes deployment** with Dockerfiles, Kustomize, a separate static frontend, PostgreSQL, probes, an Ingress, and CPU-based **HorizontalPodAutoscalers**
 
 ## Modules
 
 | Module | Port | Purpose |
 |---|---:|---|
 | `eureka-server` | 8761 | Service registry/discovery |
-| `api-gateway` | 8080 | Routes + load balancing |
+| `api-gateway` | 8080 | API routes + load balancing (API-only, Bearer JWT) |
+| `frontend` | 80 (k8s) | Static React SPA (Authorization Code + PKCE); not served by the gateway |
 | `user-service` | 8081 / 8082 | Sample downstream service (also exposes a "legacy" API) |
 | `order-service` | 8083 | E-commerce domain (Order + Product, pricing & stock domain services), ACL, transactional outbox, H2/PostgreSQL |
 | `notification-service` | 8084 | Redis Stream consumer (read model / notification feed) |
@@ -24,23 +25,26 @@ Example stack showing:
 ## Architecture
 
 ```
-Client
+Browser (static React SPA in frontend/)
   |
-  v
-API Gateway :8080  ---- lb://user-service --------->  user-service :8081
-   |
-   +---------------- lb://order-service ----------->  order-service :8083  ----+
-   |                                                                           |
-   +---------------- lb://notification-service --->  notification-service :8084|
-                                                                               |
-   order-service (ONE LOCAL TRANSACTION)                     | consumer group  |
-   +--------------------------------------------+   relay   +------------------+---------+
-   | orders + order_lines + catalog_products    | --------> | Redis Stream orders:events |
-   | + outbox_events  (H2 / PostgreSQL)         |           |                            |
-   +--------------------------------------------+           +------- notification-group--+
-                                                                                         |
-   Eureka :8761  (all services register here)  <------------------------------------------+
+  +-- /        -> frontend Service (nginx, static)
+  +-- /api/**  -> API Gateway :8080
+                    +-- lb://user-service          -> user-service :8081
+                    +-- lb://order-service         -> order-service :8083 ---+
+                    +-- lb://notification-service  -> notification-service  |
+                                                                             |
+order-service (ONE LOCAL TRANSACTION)                                        |
+  +---------------------------------------------+   relay   +----------------+---------+
+  | orders + order_lines + catalog_products     | --------> | Redis Stream orders:events |
+  | + outbox_events  (H2 / PostgreSQL)          |           | notification-group         |
+  +---------------------------------------------+           +---------------------------+
+
+Eureka :8761  (all services register here)
 ```
+
+The frontend is a separate codebase (`frontend/`) and a separate Deployment.
+`api-gateway` only handles `/api/**`; it serves no HTML and runs no login flow.
+
 ## DDD structure in `order-service`
 
 ```
@@ -153,7 +157,7 @@ Because of the ACL:
 
 order-service, user-service, notification-service, and api-gateway use **Spring Security OAuth2 Resource Server**; no homegrown JWT. An external **OIDC provider** issues the JWT; services validate signature (RS256/JWKS), `iss`, `aud`, `exp`, and the gateway plus services both validate. **`customerId` is not trusted from JSON**: `CustomerId` comes from the JWT `customer_id` claim (or numeric `sub`), and `@orderSecurity` enforces object-level ownership. `user-service` `/legacy/users/**` requires `customer.read`; order-service forwards the incoming `Authorization` header. Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`.
 
-A local, demo-only **Keycloak** is included in [`keycloak/`](keycloak/README.md): realm `sbc` imported from `keycloak/sbc-realm.json`, public issuer `http://localhost/realms/sbc`, public SPA client `springbootcloud` (Authorization Code + PKCE, direct access grants for tests), optional confidential `springbootcloud-bff` client for a redirect BFF, demo users `alice` (`customer_id=7`, `ADMIN`) and `bob` (`customer_id=8`), **public self-registration** enabled, and a **custom login theme** (`keycloak/themes/sbc`) that replaces Keycloak's default login page. The **api-gateway serves a React SPA** that signs in through Keycloak with Authorization Code + PKCE, holds the access token in the browser tab, and calls `/api/**` as a Bearer client (the gateway also stays a resource server for machine clients); self-registered users get a numeric `customer_id` provisioned on first request. **Optional Facebook login** is implemented as a Keycloak-brokered identity provider (`facebook`): Keycloak still issues the JWTs and enforces the same issuer/audience/scopes, while Facebook is only the login method. It stays disabled until real Meta app credentials are supplied in the git-ignored `keycloak/facebook-secret.yaml`; see [keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering). Live end-to-end was verified: `401` without a token, `201` on `POST /api/orders`, `200` on read/cancel, and a freshly self-registered user placing and reading an order while getting `403` on another user's order. See [docs/OIDC_JWT.md](docs/OIDC_JWT.md).
+A local, demo-only **Keycloak** is included in [`keycloak/`](keycloak/README.md): realm `sbc` imported from `keycloak/sbc-realm.json`, public issuer `http://localhost/realms/sbc`, public SPA client `springbootcloud` (Authorization Code + PKCE, direct access grants for tests), demo users `alice` (`customer_id=7`, `ADMIN`) and `bob` (`customer_id=8`), **public self-registration** enabled, and a **custom login theme** (`keycloak/themes/sbc`) that replaces Keycloak's default login page. The **static frontend** (independent `frontend/` deployment) signs in through Keycloak with Authorization Code + PKCE, holds the access token in the browser tab, and calls `/api/**` as a Bearer client; `api-gateway` is API-only and validates those tokens. Self-registered users get a numeric `customer_id` provisioned on first request. **Optional Facebook login** is implemented as a Keycloak-brokered identity provider (`facebook`): Keycloak still issues the JWTs and enforces the same issuer/audience/scopes, while Facebook is only the login method. It stays disabled until real Meta app credentials are supplied in the git-ignored `keycloak/facebook-secret.yaml`; see [keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering). Live end-to-end was verified: `401` without a token, `201` on `POST /api/orders`, `200` on read/cancel, and a freshly self-registered user placing and reading an order while getting `403` on another user's order. See [docs/OIDC_JWT.md](docs/OIDC_JWT.md).
 
 ## Transactional outbox flow
 
@@ -204,7 +208,18 @@ cd order-service && mvn spring-boot:run
 
 # 6. Notification consumer
 cd notification-service && mvn spring-boot:run
+
+# 7. Frontend SPA (independent static code in frontend/)
+#    Serve it via a proxy so /api stays same-origin with the page.
+#    In Kubernetes the Ingress does this: / -> frontend, /api -> gateway.
+npx http-server frontend -p 3000 -P http://localhost:8080
 ```
+
+Open `http://localhost:3000`. The static server proxies unresolved `/api/*`
+requests to the gateway on port 8080, so the SPA can keep calling relative
+`/api/**` URLs (the gateway does not enable CORS). Keycloak must still be
+reachable at `http://localhost/realms/sbc`, because that is the
+issuer/authority the SPA uses.
 
 `order-service` uses an embedded H2 file database (`order-service/data/orders.mv.db`),
 so orders and outbox rows survive restarts. Point `spring.datasource.url` at
@@ -297,12 +312,13 @@ open http://localhost:8761
 ## Kubernetes
 
 A complete Kubernetes deployment lives in [`k8s/`](k8s/README.md). It includes
-Docker image builds, Deployments/Services for every module, PostgreSQL instead
-of the local H2 file, Redis with AOF persistence, probes, an Ingress, and
-Kustomize wiring. CPU-based HorizontalPodAutoscalers scale the four Spring
-services (gateway 2–4, user 2–4, order 1–3, notification 1–3); `order-service`
-is safe to scale because its outbox relay claims rows with
-`SELECT … FOR UPDATE SKIP LOCKED`.
+Docker image builds, Deployments/Services for every Service plus the static SPA,
+PostgreSQL instead of the local H2 file, Redis with AOF persistence, probes, an
+Ingress, and Kustomize wiring. CPU-based HorizontalPodAutoscalers scale the four
+Spring services (gateway 2–4, user 2–4, order 1–3, notification 1–3); the
+`frontend` Deployment runs 2 replicas with no HPA. `order-service` is safe to
+scale because its outbox relay claims rows with `SELECT … FOR UPDATE SKIP
+LOCKED`.
 
 ```bash
 # Build springbootcloud/*:latest images
@@ -319,9 +335,10 @@ kubectl apply -k k8s
 # Check autoscaling
 kubectl -n springbootcloud get hpa
 
-# Access through the gateway
+# Access the SPA through the Ingress:  http://127.0.0.1/
+# For a raw API check, port-forward the gateway only:
 kubectl -n springbootcloud port-forward svc/api-gateway 8080:8080
-curl http://localhost:8080/api/users/1
+# curl http://localhost:8080/api/users/1 -H "Authorization: Bearer <token>"
 ```
 
 See [`k8s/README.md`](k8s/README.md) for minikube/kind image loading, ingress
