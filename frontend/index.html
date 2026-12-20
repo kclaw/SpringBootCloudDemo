@@ -58,6 +58,14 @@
       .status { font-size:13px; font-weight:600; margin-bottom:10px; min-height:20px; }
       .status.ok { color:var(--ok); } .status.bad { color:var(--danger); }
       .banner { margin-bottom:20px; padding:14px 16px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:12px; font-size:13.5px; line-height:1.5; }
+      .deliveries { width:100%; border-collapse:collapse; font-size:12.5px; }
+      .deliveries th { text-align:left; color:var(--muted); font-weight:600; padding:7px 8px; border-bottom:1px solid var(--line); }
+      .deliveries td { padding:8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+      .deliveries td:nth-child(3), .deliveries td:nth-child(4) { white-space:normal; }
+      .badge { display:inline-block; padding:3px 8px; border-radius:999px; font-size:11.5px; font-weight:650; }
+      .badge.sent { color:#047857; background:#ecfdf5; }
+      .badge.mail { color:#4338ca; background:#eef2ff; }
+      .badge.push { color:#9a3412; background:#fff7ed; }
       @media (max-width:860px) { .auth-card{grid-template-columns:1fr;max-width:460px;} .brand{display:none;} .panel{padding:34px 26px 28px;} .grid{grid-template-columns:1fr;} }
     </style>
   </head>
@@ -83,7 +91,9 @@
         // `profile`/`email` are not defined client scopes in this demo realm; the
         // `springbootcloud` client has mappers that put preferred_username/name
         // in the tokens, so we only request scopes that actually exist.
-        scope: 'openid orders.read orders.write orders.cancel catalog.read customer.read',
+        // notifications.read is needed by delivery-service: it forwards this
+        // token to notification-service when syncing the delivery ledger.
+        scope: 'openid orders.read orders.write orders.cancel catalog.read customer.read notifications.read',
       };
       const TOKEN_URI = CONFIG.authority + '/protocol/openid-connect/token';
 
@@ -222,7 +232,7 @@
               e('h1', null, 'One account.', e('br'), 'All your orders.'),
               e('p', null, 'Sign in with Keycloak using Authorization Code + PKCE. Your password stays with Keycloak - this app only receives tokens.'),
               e('ul', { className: 'points' },
-                ['Real SSO (Keycloak session)', 'Authorization Code + PKCE', 'Object-level order authorization'].map(t =>
+                ['Real SSO (Keycloak session)', 'Authorization Code + PKCE', 'Object-level order authorization', 'Delivery tracking from the notification feed'].map(t =>
                   e('li', { key: t }, e('span', { className: 'dot' }), t)))
             ),
             e('div', { className: 'panel' },
@@ -238,25 +248,49 @@
         );
       }
 
+      function DeliveryView({ data }) {
+        if (!Array.isArray(data)) return null;
+        if (data.length === 0) {
+          return e('p', { className: 'hint', style: { marginTop: 6 } }, 'No deliveries yet. Click "Sync deliveries" to consume the notification feed.');
+        }
+        return e('div', { style: { overflowX: 'auto' } },
+          e('table', { className: 'deliveries' },
+            e('thead', null, e('tr', null,
+              ['Event', 'Order', 'Recipient', 'Channel', 'Status'].map(h => e('th', { key: h }, h)))),
+            e('tbody', null, data.map(d => e('tr', { key: d.eventId || d.id },
+              e('td', null, d.eventType),
+              e('td', null, d.aggregateId),
+              e('td', null, d.recipient),
+              e('td', null, e('span', { className: 'badge ' + (d.channel === 'PUSH' ? 'push' : 'mail') }, d.channel)),
+              e('td', null, e('span', { className: 'badge ' + (d.status === 'DELIVERED' ? 'sent' : '') }, d.status))
+            )))
+          )
+        );
+      }
+
       function AppPage({ session, setSession, onLogout }) {
-        const [status, setStatus] = useState({ text: '', ok: true });
-        const [out, setOut] = useState('No request yet.');
+        const [orderResult, setOrderResult] = useState({ text: '', ok: true, out: 'No request yet.', data: null });
+        const [deliveryResult, setDeliveryResult] = useState({ text: '', ok: true, out: 'No request yet.', data: null });
         const [busy, setBusy] = useState(false);
         const claims = session.claims || {};
         const name = claims.preferred_username || claims.name || claims.sub || 'user';
         const minutesLeft = Math.max(0, Math.round((expiresAt(session) - Date.now()) / 60000));
+        const scopes = (claims.scope || '').split(/\s+/).filter(Boolean);
+        const canDeliver = scopes.includes('notifications.read');
 
-        async function run(label, fn) {
+        async function invoke(label, fn, setResult) {
           setBusy(true);
           try {
             const r = await fn();
-            setStatus({ text: label + ' -> HTTP ' + r.status, ok: r.ok });
-            setOut(typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2));
+            setResult({
+              text: label + ' -> HTTP ' + r.status, ok: r.ok, data: r.data,
+              out: typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 2),
+            });
           } catch (err) {
-            setStatus({ text: label + ' -> network error', ok: false });
-            setOut(String(err));
+            setResult({ text: label + ' -> network error', ok: false, data: null, out: String(err) });
           } finally { setBusy(false); }
         }
+        const run = (label, fn) => invoke(label, fn, setOrderResult);
         const loadCatalog = () => run('GET /api/catalog', () => callApi(session, setSession, '/api/catalog'));
         const placeOrder = () => run('POST /api/orders', async () => {
           const created = await callApi(session, setSession, '/api/orders', {
@@ -268,6 +302,13 @@
           return { ...fetched, data: { created: order, order: fetched.data } };
         });
         const listOrders = () => run('GET /api/orders', () => callApi(session, setSession, '/api/orders'));
+
+        // delivery-service is a consumer of notification-service: sync pulls
+        // unseen notifications and the ledger shows what was delivered.
+        const syncDeliveries = () => invoke('POST /api/deliveries/sync',
+          () => callApi(session, setSession, '/api/deliveries/sync', { method: 'POST' }), setDeliveryResult);
+        const loadDeliveries = () => invoke('GET /api/deliveries',
+          () => callApi(session, setSession, '/api/deliveries'), setDeliveryResult);
 
         return e('div', { className: 'app' },
           e('div', { className: 'topbar' },
@@ -292,8 +333,8 @@
                 e('button', { className: 'primary', onClick: placeOrder, disabled: busy }, 'Place order'),
                 e('button', { className: 'ghost', onClick: listOrders, disabled: busy }, 'List orders (admin)')
               ),
-              e('div', { className: 'status ' + (status.ok ? 'ok' : 'bad') }, status.text),
-              e('pre', { className: 'out' }, out)
+              e('div', { className: 'status ' + (orderResult.ok ? 'ok' : 'bad') }, orderResult.text),
+              e('pre', { className: 'out' }, orderResult.out)
             ),
             e('div', { className: 'card' },
               e('h3', null, 'Catalog'),
@@ -302,6 +343,18 @@
                 e('button', { className: 'primary', onClick: loadCatalog, disabled: busy }, 'Load catalog')
               ),
               e('p', { className: 'hint', style: { marginTop: 8 } }, 'SSO: open another app in this realm and you can reuse the Keycloak session. Sign out ends the Keycloak session too.')
+            ),
+            e('div', { className: 'card' },
+              e('h3', null, 'Deliveries'),
+              e('p', { className: 'hint' }, 'delivery-service consumes notification-service over HTTP: sync pulls unseen notifications into its ledger. Your token is forwarded, so it needs notifications.read.'),
+              e('div', { className: 'actions' },
+                e('button', { className: 'primary', onClick: syncDeliveries, disabled: busy || !canDeliver }, 'Sync deliveries'),
+                e('button', { className: 'ghost', onClick: loadDeliveries, disabled: busy || !canDeliver }, 'Load deliveries'),
+                !canDeliver && e('button', { className: 'ghost', onClick: () => startLogin(), disabled: busy }, 'Sign in again for deliveries')
+              ),
+              e('div', { className: 'status ' + (deliveryResult.ok ? 'ok' : 'bad') }, deliveryResult.text),
+              e(DeliveryView, { data: deliveryResult.data }),
+              (!Array.isArray(deliveryResult.data)) && e('pre', { className: 'out' }, deliveryResult.out)
             )
           )
         );
