@@ -289,8 +289,9 @@ kubectl -n springbootcloud describe hpa api-gateway
 ```
 
 Four HPAs target 70% CPU (`api-gateway`/`user-service` 2–4 replicas,
-`order-service`/`notification-service` 1–3). To force a visible scale-out
-without a load generator, temporarily lower the gateway target to 1%:
+`order-service` 1–3, `notification-service` pinned to 1 because its notification
+list is in-memory per replica). To force a visible scale-out without a load
+generator, temporarily lower the gateway target to 1%:
 
 ```powershell
 '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":1}}}]}}' |

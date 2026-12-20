@@ -123,8 +123,12 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: notification-service
+  # Notifications are held in each replica's in-memory list, while the Redis
+  # consumer group delivers each event to only one replica. Keeping a single
+  # replica makes GET /api/notifications deterministic. Move the list to a
+  # shared store before allowing more than one replica.
   minReplicas: 1
-  maxReplicas: 3
+  maxReplicas: 1
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 0

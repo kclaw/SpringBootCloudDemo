@@ -7,7 +7,7 @@ This directory deploys the complete stack to Kubernetes:
 - Static frontend (nginx SPA Deployment, 2 replicas)
 - User service (HorizontalPodAutoscaler 2–4 replicas, so gateway load balancing is visible)
 - Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services; HorizontalPodAutoscaler 1–3 replicas)
-- Notification service (Redis Stream consumer; HorizontalPodAutoscaler 1–3 replicas)
+- Notification service (Redis Stream consumer; pinned to 1 replica because its notification list is in-memory)
 - HorizontalPodAutoscalers driven by CPU utilization and the metrics API
 - PostgreSQL (replaces the local H2 file database)
 - Redis with AOF persistence
@@ -187,7 +187,7 @@ Expected HPA output (the exact percentage depends on load):
 ```text
 NAME                   REFERENCE                         TARGETS        MINPODS   MAXPODS   REPLICAS
 api-gateway            Deployment/api-gateway            cpu: 2%/70%    2         4         2
-notification-service   Deployment/notification-service   cpu: 22%/70%   1         3         1
+notification-service   Deployment/notification-service   cpu: 22%/70%   1         1         1
 order-service          Deployment/order-service          cpu: 17%/70%   1         3         1
 user-service           Deployment/user-service           cpu: 2%/70%    2         4         2
 ```
@@ -538,7 +538,7 @@ the requests in the Deployments must stay in place.
 | `api-gateway` | 2 | 4 | Stateless: validates JWTs and proxies; no server-side session. |
 | `user-service` | 2 | 4 | Stateless: numeric customer ids are derived deterministically from the JWT `sub`. |
 | `order-service` | 1 | 3 | Shared PostgreSQL; the outbox relay claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so replicas do not publish the same row. |
-| `notification-service` | 1 | 3 | All replicas join the same Redis consumer group, which load-balances messages. Dedupe is in-memory in this demo, so a crash + replay can still duplicate a notification. |
+| `notification-service` | 1 | 1 | Pinned to one replica: the notification list is in-memory per pod and the Redis consumer group sends each event to only one replica. With 2+ replicas, `GET /api/notifications` returns `[]` on pods that did not consume the event. Dedupe is also in-memory, so a crash + replay can duplicate a notification. |
 
 Not autoscaled here:
 

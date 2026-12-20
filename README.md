@@ -348,8 +348,9 @@ open http://localhost:8761
 A complete Kubernetes deployment lives in [`k8s/`](k8s/README.md). It includes
 Docker image builds, Deployments/Services for every Service plus the static SPA,
 PostgreSQL instead of the local H2 file, Redis with AOF persistence, probes, an
-Ingress, and Kustomize wiring. CPU-based HorizontalPodAutoscalers scale the four
-Spring services (gateway 2–4, user 2–4, order 1–3, notification 1–3); the
+Ingress, and Kustomize wiring. CPU-based HorizontalPodAutoscalers scale three of
+the four Spring services (gateway 2–4, user 2–4, order 1–3); `notification-service`
+is pinned to 1 replica because its notification list is in-memory per pod. The
 `frontend` Deployment runs 2 replicas with no HPA. `order-service` is safe to
 scale because its outbox relay claims rows with `SELECT … FOR UPDATE SKIP
 LOCKED`.
