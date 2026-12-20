@@ -37,6 +37,7 @@ cd api-gateway;          mvn spring-boot:run
 cd user-service;         mvn spring-boot:run
 cd order-service;        mvn spring-boot:run
 cd notification-service; mvn spring-boot:run
+cd delivery-service;    mvn spring-boot:run
 # The frontend is static code (frontend/), not a Spring service. Serve it through
 # a proxy so /api stays same-origin with the page (http-server proxies misses).
 npx http-server frontend -p 3000 -P http://localhost:8080
@@ -53,6 +54,7 @@ Readiness checks:
 ```powershell
 Invoke-RestMethod http://localhost:8083/actuator/health
 Invoke-RestMethod http://localhost:8084/actuator/health
+Invoke-RestMethod http://localhost:8085/actuator/health
 Invoke-RestMethod http://localhost:8080/api/users/1
 ```
 
@@ -107,6 +109,19 @@ Invoke-RestMethod http://localhost:8080/api/notifications | ConvertTo-Json -Dept
 ```
 
 Expected: the same `eventId` and `payload`.
+
+Let `delivery-service` consume that feed and read the ledger (local HTTP without
+a token is only usable when you run the services without OAuth2; with the bundled
+Keycloak, use the token flow in section 8):
+
+```powershell
+Invoke-RestMethod -Method Post http://localhost:8080/api/deliveries/sync | ConvertTo-Json -Depth 5
+Invoke-RestMethod http://localhost:8080/api/deliveries | ConvertTo-Json -Depth 5
+```
+
+Expected: one delivery per unseen notification with `status = DELIVERED`,
+`channel = EMAIL` for `OrderPlaced`, and a recipient derived from `customerId`.
+Calling `/sync` again returns `[]` (idempotent by `eventId`).
 
 Check the consumer group has no lag:
 
@@ -180,6 +195,7 @@ Verify delivery:
 Select-String -Path order-service\logs\order.log -Pattern "Published outbox" | Select-Object -Last 3
 docker compose exec -T redis redis-cli XREVRANGE orders:events + - COUNT 1
 Invoke-RestMethod http://localhost:8080/api/notifications | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post http://localhost:8080/api/deliveries/sync | ConvertTo-Json -Depth 5
 docker compose exec -T redis redis-cli XINFO GROUPS orders:events
 ```
 
@@ -188,6 +204,7 @@ Expected:
 - publisher log now shows `Published outbox event ...`
 - Redis has the pending event
 - `/api/notifications` contains it
+- `/api/deliveries/sync` creates a delivery for it
 - consumer group `lag 0`
 
 ## 5. Optional: restart the consumer
@@ -423,8 +440,18 @@ kubectl -n springbootcloud logs deploy/notification-service --tail=20
 kubectl -n springbootcloud exec postgres-0 -- env PGPASSWORD=orders-change-me psql -U orders -d orders -t -A -F'|' -c "select count(*), count(*) filter (where published_at is null) from outbox_events;"
 ```
 
+Then let the delivery consumer pull the feed with the same `alice` token:
+
+```powershell
+curl.exe -sS -H "Authorization: Bearer $alice" http://127.0.0.1/api/notifications
+curl.exe -sS -X POST -H "Authorization: Bearer $alice" http://127.0.0.1/api/deliveries/sync
+curl.exe -sS -H "Authorization: Bearer $alice" http://127.0.0.1/api/deliveries
+kubectl -n springbootcloud logs deploy/delivery-service --tail=20
+```
+
 Expected: stream grows, group `notification-group` lag `0`, notification logs
-show `OrderPlaced`/`OrderCancelled`, and the outbox query returns
+show `OrderPlaced`/`OrderCancelled`, delivery logs show `DELIVERY: DELIVERED ...`,
+`/api/deliveries` contains the events, and the outbox query returns
 `<total>|0` (no unpublished rows).
 
 ### 8c. Autoscaling (kind)

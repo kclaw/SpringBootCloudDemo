@@ -23,6 +23,9 @@ classDiagram
     class NotificationServiceApplication <<SpringBootApplication>> {
         +main(String[] args) void
     }
+    class DeliveryServiceApplication <<SpringBootApplication>> {
+        +main(String[] args) void
+    }
 
     class ApiGateway <<service>> {
         +routes()
@@ -42,6 +45,10 @@ classDiagram
     class NotificationService <<service>> {
         +notifications()
     }
+    class DeliveryService <<service>> {
+        +sync()
+        +deliveries()
+    }
     class Redis <<infra>> {
         +ordersEvents : Stream
     }
@@ -60,14 +67,18 @@ classDiagram
     UserServiceApplication --> UserService
     OrderServiceApplication --> OrderService
     NotificationServiceApplication --> NotificationService
+    DeliveryServiceApplication --> DeliveryService
 
     ApiGateway ..> EurekaServer
     UserService ..> EurekaServer
     OrderService ..> EurekaServer
     NotificationService ..> EurekaServer
+    DeliveryService ..> EurekaServer
     ApiGateway ..> UserService
     ApiGateway ..> OrderService
     ApiGateway ..> NotificationService
+    ApiGateway ..> DeliveryService
+    DeliveryService ..> NotificationService : HTTP GET /notifications
     OrderService ..> UserService : ACL
     OrderService ..> Redis : XADD
     OrderService ..> PostgreSQL : JPA
@@ -75,7 +86,7 @@ classDiagram
     NotificationService ..> Redis : XREADGROUP
 ```
 
-ApiGateway routes: `/api/users/**`→lb://user-service, `/api/orders/**`→lb://order-service, `/api/catalog/**`→lb://order-service, `/api/notifications/**`→lb://notification-service; `StripPrefix=1`; `X-Gateway` header; Spring Cloud LoadBalancer + Eureka. PostgreSQL in production, H2 local default for order-service. Redis stream `orders:events`, group `notification-group`.
+ApiGateway routes: `/api/users/**`→lb://user-service, `/api/orders/**`→lb://order-service, `/api/catalog/**`→lb://order-service, `/api/notifications/**`→lb://notification-service, `/api/deliveries/**`→lb://delivery-service; `StripPrefix=1`; `X-Gateway` header; Spring Cloud LoadBalancer + Eureka. PostgreSQL in production, H2 local default for order-service. Redis stream `orders:events`, group `notification-group`.
 
 ---
 
@@ -768,6 +779,55 @@ classDiagram
 ```
 
 `ensureRunning` `@Scheduled(fixedDelay=5000ms)`; `XGROUP CREATE ... MKSTREAM`; `XREADGROUP` `Consumer.from(group, ...)` `autoAck`; stream `orders:events`; group `notification-group`; in-memory `eventId` dedupe; `GET /notifications`. Consumes `OrderPlaced`, `OrderCancelled`, any `eventType`. `OrderPlacedListener` name is historical.
+
+### 4a. `delivery-service` — HTTP consumer of the notification feed
+
+```mermaid
+classDiagram
+    class NotificationServiceClient <<Component>> {
+        +fetch(String authorization) List~Notification~
+    }
+    class Notification <<record>> {
+        +eventId : String
+        +eventType : String
+        +aggregateId : String
+        +payload : String
+    }
+    class DeliveryService <<Service>> {
+        +sync(String authorization) List~Delivery~
+        +findAll() List~Delivery~
+        +findById(String id) Optional~Delivery~
+        -ledger : Map~String,Delivery~
+    }
+    class Delivery <<record>> {
+        +id : String
+        +eventId : String
+        +recipient : String
+        +channel : DeliveryChannel
+        +status : DeliveryStatus
+    }
+    class DeliveryController <<RestController>> {
+        +all() List~Delivery~
+        +one(String id) Delivery
+        +sync(String authorization) List~Delivery~
+    }
+    class DeliveryServiceSecurityConfig <<Configuration>> {
+        +securityFilterChain() SecurityFilterChain
+    }
+
+    DeliveryController --> DeliveryService
+    DeliveryService --> NotificationServiceClient
+    NotificationServiceClient ..> Notification
+    DeliveryService ..> Delivery
+    DeliveryServiceSecurityConfig ..> DeliveryController : SCOPE_notifications.read
+```
+
+`NotificationServiceClient` uses a `@LoadBalanced RestClient` with base URL
+`http://notification-service` and forwards the caller's `Authorization` header.
+`sync` is idempotent by upstream `eventId`; the ledger is in-memory per pod, so
+the Deployment is pinned to one replica. Delivery is simulated (log + record),
+`OrderCancelled` maps to `PUSH`, other events to `EMAIL`; recipient is derived
+from the `customerId` in the event payload.
 
 ## 5. `api-gateway` & `eureka-server`
 

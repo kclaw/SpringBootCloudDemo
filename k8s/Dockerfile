@@ -6,7 +6,7 @@
 #     -t springbootcloud/order-service:latest .
 #
 # The MODULE value must be one of: eureka-server, api-gateway,
-# user-service, order-service, notification-service.
+# user-service, order-service, notification-service, delivery-service.
 
 FROM maven:3.9-eclipse-temurin-17 AS build
 ARG MODULE

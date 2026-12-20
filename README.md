@@ -7,6 +7,7 @@ Example stack showing:
 - **DDD / hexagonal architecture** inside `order-service`, modeled as an **e-commerce bounded context** with **domain services**
 - An **Anti-Corruption Layer (ACL)** between `order-service` and a legacy `user-service` API
 - A **transactional outbox** with **Redis Streams** (Redis via Docker Compose) and a consumer in `notification-service`
+- A **delivery-service** that consumes the notification feed over HTTP (Eureka + load-balanced `RestClient`), forwards the caller's JWT, and records a delivery ledger
 - **Redis-backed traffic limiting** at the gateway: a token bucket per route and per user that returns `429 Too Many Requests` with `Retry-After`
 - A **Kubernetes deployment** with Dockerfiles, Kustomize, a separate static frontend, PostgreSQL, probes, an Ingress, and CPU-based **HorizontalPodAutoscalers**
 
@@ -20,6 +21,7 @@ Example stack showing:
 | `user-service` | 8081 / 8082 | Sample downstream service (also exposes a "legacy" API) |
 | `order-service` | 8083 | E-commerce domain (Order + Product, pricing & stock domain services), ACL, transactional outbox, H2/PostgreSQL |
 | `notification-service` | 8084 | Redis Stream consumer (read model / notification feed) |
+| `delivery-service` | 8085 | HTTP consumer of the notification feed + delivery ledger |
 | Redis | 6379 | Event broker + gateway rate-limit counters (Docker Compose) |
 | RedisInsight | 5540 | Optional Redis UI (Docker Compose) |
 
@@ -33,6 +35,9 @@ Browser (static React SPA in frontend/)
                     +-- lb://user-service          -> user-service :8081
                     +-- lb://order-service         -> order-service :8083 ---+
                     +-- lb://notification-service  -> notification-service  |
+                    +-- lb://delivery-service      -> delivery-service      |
+                                  |                                         |
+                                  +-- GET /notifications (Bearer forwarded)-+
                                                                              |
 order-service (ONE LOCAL TRANSACTION)                                        |
   +---------------------------------------------+   relay   +----------------+---------+
@@ -45,6 +50,9 @@ Eureka :8761  (all services register here)
 
 The frontend is a separate codebase (`frontend/`) and a separate Deployment.
 `api-gateway` only handles `/api/**`; it serves no HTML and runs no login flow.
+The SPA requests `notifications.read` as well so its **Deliveries** card can call
+`POST /api/deliveries/sync` (consume notifications) and `GET /api/deliveries`
+(read the delivery ledger) with the PKCE token forwarded by delivery-service.
 
 ## Rate limiting
 
@@ -189,7 +197,7 @@ Because of the ACL:
 
 ## Security (OIDC + OAuth2 JWT)
 
-order-service, user-service, notification-service, and api-gateway use **Spring Security OAuth2 Resource Server**; no homegrown JWT. An external **OIDC provider** issues the JWT; services validate signature (RS256/JWKS), `iss`, `aud`, `exp`, and the gateway plus services both validate. **`customerId` is not trusted from JSON**: `CustomerId` comes from the JWT `customer_id` claim (or numeric `sub`), and `@orderSecurity` enforces object-level ownership. `user-service` `/legacy/users/**` requires `customer.read`; order-service forwards the incoming `Authorization` header. Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`.
+order-service, user-service, notification-service, delivery-service, and api-gateway use **Spring Security OAuth2 Resource Server**; no homegrown JWT. An external **OIDC provider** issues the JWT; services validate signature (RS256/JWKS), `iss`, `aud`, `exp`, and the gateway plus services both validate. **`customerId` is not trusted from JSON**: `CustomerId` comes from the JWT `customer_id` claim (or numeric `sub`), and `@orderSecurity` enforces object-level ownership. `user-service` `/legacy/users/**` requires `customer.read`; order-service forwards the incoming `Authorization` header. Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`.
 
 A local, demo-only **Keycloak** is included in [`keycloak/`](keycloak/README.md): realm `sbc` imported from `keycloak/sbc-realm.json`, public issuer `http://localhost/realms/sbc`, public SPA client `springbootcloud` (Authorization Code + PKCE, direct access grants for tests), demo users `alice` (`customer_id=7`, `ADMIN`) and `bob` (`customer_id=8`), **public self-registration** enabled, and a **custom login theme** (`keycloak/themes/sbc`) that replaces Keycloak's default login page. The **static frontend** (independent `frontend/` deployment) signs in through Keycloak with Authorization Code + PKCE, holds the access token in the browser tab, and calls `/api/**` as a Bearer client; `api-gateway` is API-only and validates those tokens. Self-registered users get a numeric `customer_id` provisioned on first request. **Optional Facebook login** is implemented as a Keycloak-brokered identity provider (`facebook`): Keycloak still issues the JWTs and enforces the same issuer/audience/scopes, while Facebook is only the login method. It stays disabled until real Meta app credentials are supplied in the git-ignored `keycloak/facebook-secret.yaml`; see [keycloak/README.md section 3d](keycloak/README.md#3d-facebook-login-optional-identity-provider-brokering). Live end-to-end was verified: `401` without a token, `201` on `POST /api/orders`, `200` on read/cancel, and a freshly self-registered user placing and reading an order while getting `403` on another user's order. See [docs/OIDC_JWT.md](docs/OIDC_JWT.md).
 
@@ -201,6 +209,7 @@ A local, demo-only **Keycloak** is included in [`keycloak/`](keycloak/README.md)
 4. It appends each event to the Redis Stream `orders:events` (`XADD`).
 5. Only after `XADD` succeeds does it set `published_at`.
 6. `notification-service` reads the stream with consumer group `notification-group` (`XREADGROUP`) and dedupes by `eventId`.
+7. `delivery-service` pulls `GET /notifications` over HTTP and records one delivery per unseen event id. Its API is `/api/deliveries/**` through the gateway; calling `POST /api/deliveries/sync` triggers a fetch.
 
 Why this is safe:
 
@@ -240,10 +249,13 @@ cd user-service && mvn spring-boot:run -Dspring-boot.run.arguments="--server.por
 # 5. Order service (DDD + ACL + outbox)
 cd order-service && mvn spring-boot:run
 
-# 6. Notification consumer
+# 6. Notification consumer (Redis Stream -> notification feed)
 cd notification-service && mvn spring-boot:run
 
-# 7. Frontend SPA (independent static code in frontend/)
+# 7. Delivery consumer (notification feed -> delivery ledger)
+cd delivery-service && mvn spring-boot:run
+
+# 8. Frontend SPA (independent static code in frontend/)
 #    Serve it via a proxy so /api stays same-origin with the page.
 #    In Kubernetes the Ingress does this: / -> frontend, /api -> gateway.
 npx http-server frontend -p 3000 -P http://localhost:8080
@@ -297,11 +309,17 @@ Inspect the Redis Stream:
 docker compose exec redis redis-cli XRANGE orders:events - +
 ```
 
-Read the notification feed (through the gateway or directly):
+Read the notification feed and let delivery-service consume it. Both APIs are
+Bearer-protected and require the `notifications.read` scope (see the token
+command in [TESTING.md](TESTING.md)):
 
 ```bash
-curl http://localhost:8080/api/notifications
-curl http://localhost:8084/notifications
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/notifications
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8084/notifications
+
+# Pull unseen notifications into the delivery ledger, then read it
+curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/deliveries/sync
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/deliveries
 ```
 
 ACL behaviour:
@@ -349,11 +367,11 @@ A complete Kubernetes deployment lives in [`k8s/`](k8s/README.md). It includes
 Docker image builds, Deployments/Services for every Service plus the static SPA,
 PostgreSQL instead of the local H2 file, Redis with AOF persistence, probes, an
 Ingress, and Kustomize wiring. CPU-based HorizontalPodAutoscalers scale three of
-the four Spring services (gateway 2–4, user 2–4, order 1–3); `notification-service`
-is pinned to 1 replica because its notification list is in-memory per pod. The
-`frontend` Deployment runs 2 replicas with no HPA. `order-service` is safe to
-scale because its outbox relay claims rows with `SELECT … FOR UPDATE SKIP
-LOCKED`.
+the Spring services (gateway 2–4, user 2–4, order 1–3); `notification-service`
+and `delivery-service` are pinned to 1 replica each because their lists/ledgers
+are in-memory per pod. The `frontend` Deployment runs 2 replicas with no HPA.
+`order-service` is safe to scale because its outbox relay claims rows with
+`SELECT … FOR UPDATE SKIP LOCKED`.
 
 ```bash
 # Build springbootcloud/*:latest images

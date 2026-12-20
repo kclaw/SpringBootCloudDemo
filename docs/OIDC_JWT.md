@@ -14,7 +14,7 @@ Use an existing IdP or self-host **Keycloak separately**. Keycloak is one provid
 
 - `api-gateway`: reactive `SecurityWebFilterChain`, `oauth2ResourceServer.jwt`, `anyExchange authenticated`, actuator health permitted. It is **API-only**: it serves no HTML and runs no login flow. The **static frontend** (public client `springbootcloud`, Authorization Code + PKCE) sends `Authorization: Bearer <access_token>`, which the gateway validates. `CustomerProvisioningFilter` strips any inbound `X-Customer-Id`, keeps the caller's token, and supplies a provisioned numeric customer id (see below). `csrf` disabled for this stateless Bearer demo; enable it if you switch to cookie sessions. 
 - `order-service`: servlet `SecurityFilterChain`, `@EnableWebSecurity`, `@EnableMethodSecurity`, `@PreAuthorize`, scopes, object-level ownership, `SessionCreationPolicy.STATELESS`, `csrf` disabled. 
-- `user-service`, `notification-service`: same resource-server approach; `user-service` + `order-service` defense in depth. 
+- `user-service`, `notification-service`, `delivery-service`: same resource-server approach; `user-service` + `order-service` defense in depth. `delivery-service` requires `SCOPE_notifications.read` on all its endpoints because it forwards the caller's token to notification-service. 
 - **`customerId` no longer trusted from `PlaceOrderRequest`.** `PlaceOrderRequest(List<Item> items)`. `OrderController` `@AuthenticationPrincipal Jwt`, `CustomerIdResolver`, constructs `PlaceOrderCommand` with **`CustomerId` from JWT**. 
 - `CustomerIdResolver`: `customer_id` / `customerId` numeric claim, else numeric `sub`; `AccessDenied` otherwise. **OIDC `sub=UUID` requires `customer_id`.**
 - **JIT customer provisioning for self-registered users.** Registration-created users have a UUID `sub` and no `customer_id` attribute. The gateway's `CustomerProvisioningFilter` calls user-service `/internal/customers/by-sub/{sub}`, which maps `sub` deterministically to a numeric id in `[1000, 1000+1e9)` (SHA-256 of `sub`; ids ending in `9` bumped to avoid the legacy INACTIVE rule), caches it per subject, and forwards it as `X-Customer-Id`. order-service's `GatewayCustomerIdFilter` (only after bearer auth) merges that header into the JWT claims, so the same ownership checks run for browser and Bearer callers. 
@@ -73,7 +73,7 @@ point.
 
 - Register resource/audience `springbootcloud`, app `springbootcloud-gateway` (Bearer), plus the public SPA `springbootcloud` (Authorization Code + PKCE; direct access grants for tests).
 - Browser: **React SPA → Keycloak Authorization Code + PKCE**, redirect back to the SPA origin, Bearer token to the gateway/API. API clients send `Authorization: Bearer <access_token>` too.
-- **Service-to-service**: currently order-service **forwards incoming `Authorization`** to `user-service` `/legacy/users/{id}`; `user-service` `/legacy/users/**` requires `SCOPE_customer.read`. Caller needs `orders.write` + `customer.read`. This is not a full `oauth2-client`; production recommendation: OAuth2 `client_credentials` `order-service`->`user-service`, `mTLS`, and don't blindly relay. **Not implemented.**
+- **Service-to-service**: order-service **forwards incoming `Authorization`** to `user-service` `/legacy/users/{id}`; `delivery-service` forwards it to `notification-service` `/notifications`. `user-service` `/legacy/users/**` requires `SCOPE_customer.read`; `notification-service` `/notifications` and all `delivery-service` endpoints require `SCOPE_notifications.read`. Callers need the relevant scopes. This is not a full `oauth2-client`; production recommendation: OAuth2 `client_credentials` for service-to-service calls, `mTLS`, and don't blindly relay. **Client credentials not implemented.**
 - Scopes: `orders.read`, `orders.write`, `orders.cancel`, `orders.admin`, `catalog.read`, `customer.read`, `users.read`, `notifications.read`. Roles separate. `openid` for OIDC identity; API requires OAuth2 access token. 
 
 ### Optional Facebook login (brokering, not a new issuer)
@@ -124,6 +124,7 @@ Note gateway strips `/api`; service-local `/orders`. **`customerId` in JSON igno
 | `GET /api/users/{id}` | `users.read` + self/admin |
 | `GET /api/users/{id}` legacy `/legacy/users/{id}` service route via `order-service` | `customer.read`; `order-service` forwards token |
 | `GET /api/notifications` | `notifications.read` |
+| `GET /api/deliveries`, `GET /api/deliveries/{id}`, `POST /api/deliveries/sync` | `notifications.read` (forwarded to notification-service) |
 | actuator health | public |
 
 **`order-service` `OrderServiceSecurityConfig` scope matching + `@PreAuthorize`.** `OrderSecurity` admin can be `ROLE_ADMIN` + required scope unless your matcher is relaxed. `Customer.active`/`MembershipLevel` is **not** security; user-service ACL still checks active. 

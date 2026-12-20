@@ -8,6 +8,7 @@ This directory deploys the complete stack to Kubernetes:
 - User service (HorizontalPodAutoscaler 2–4 replicas, so gateway load balancing is visible)
 - Order service (DDD e-commerce bounded context + transactional outbox + pricing/stock domain services; HorizontalPodAutoscaler 1–3 replicas)
 - Notification service (Redis Stream consumer; pinned to 1 replica because its notification list is in-memory)
+- Delivery service (HTTP consumer of the notification feed; pinned to 1 replica because its delivery ledger is in-memory)
 - HorizontalPodAutoscalers driven by CPU utilization and the metrics API
 - PostgreSQL (replaces the local H2 file database)
 - Redis with AOF persistence
@@ -33,13 +34,14 @@ with a `ConfigMap` (Eureka URL, Redis host, PostgreSQL URL) and a `Secret`
 | `user-service.yaml` | User service `Deployment` + `Service` |
 | `order-service.yaml` | Order service `Deployment` + `Service` |
 | `notification-service.yaml` | Notification consumer `Deployment` + `Service` |
-| `hpa.yaml` | `HorizontalPodAutoscaler`s for the four Spring services |
+| `delivery-service.yaml` | Delivery consumer `Deployment` + `Service` (pinned to 1 replica) |
+| `hpa.yaml` | `HorizontalPodAutoscaler`s for four Spring services |
 | `metrics-server.yaml` | metrics-server for kind/self-managed clusters (HPA metrics API) |
 | `ingress.yaml` | Optional NGINX ingress for the SPA and the gateway |
 | `kind-config.yaml` | kind cluster with host ports 80/443 for the ingress |
 | `Dockerfile` | One generic multi-stage image build for every Spring module |
 | `frontend/Dockerfile` | Static nginx image for the SPA (`frontend/`) |
-| `build-images.ps1` / `build-images.sh` | Build all five Spring images plus the frontend image |
+| `build-images.ps1` / `build-images.sh` | Build all six Spring images plus the frontend image |
 
 ## Prerequisites
 
@@ -80,6 +82,7 @@ springbootcloud/frontend:latest
 springbootcloud/user-service:latest
 springbootcloud/order-service:latest
 springbootcloud/notification-service:latest
+springbootcloud/delivery-service:latest
 ```
 
 Build one image manually:
@@ -109,6 +112,7 @@ minikube image load springbootcloud/frontend:latest
 minikube image load springbootcloud/user-service:latest
 minikube image load springbootcloud/order-service:latest
 minikube image load springbootcloud/notification-service:latest
+springbootcloud/delivery-service:latest
 ```
 
 kind, load each image:
@@ -120,6 +124,7 @@ kind load docker-image springbootcloud/frontend:latest
 kind load docker-image springbootcloud/user-service:latest
 kind load docker-image springbootcloud/order-service:latest
 kind load docker-image springbootcloud/notification-service:latest
+springbootcloud/delivery-service:latest
 ```
 
 For a real cluster, push the images to a registry and update the `images:`
@@ -171,7 +176,8 @@ kubectl -n springbootcloud wait \
   --for=condition=available \
   --timeout=300s \
   deployment/eureka-server deployment/api-gateway deployment/frontend \
-  deployment/user-service deployment/order-service deployment/notification-service
+  deployment/user-service deployment/order-service deployment/notification-service \
+  deployment/delivery-service
 ```
 
 Check everything:
@@ -195,7 +201,8 @@ user-service           Deployment/user-service           cpu: 2%/70%    2       
 `TARGETS` showing `<unknown>` means the metrics API is missing or too fresh;
 see the metrics-server step above. The four HPA-managed Deployments have no
 `replicas` field: after the first apply the HPAs own the replica count. The
-`frontend` Deployment is not autoscaled and keeps `replicas: 2`.
+`frontend` Deployment is not autoscaled and keeps `replicas: 2`;
+`delivery-service` is not autoscaled and keeps `replicas: 1`.
 
 ## Access the app
 
@@ -225,7 +232,14 @@ All `/api/**` calls need a Bearer token; set `TOKEN` first (see
 TOKEN=<access_token>
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/users/1
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/notifications
+
+# Delivery consumer: pull unseen notifications, then read the ledger
+curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/deliveries/sync
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/deliveries
 ```
+
+The `TOKEN` must include `notifications.read`: delivery-service forwards it to
+notification-service, whose `/notifications` endpoint requires that scope.
 
 Place an order (customer 7 is active; `S` maps to `PLUS`):
 
@@ -539,6 +553,7 @@ the requests in the Deployments must stay in place.
 | `user-service` | 2 | 4 | Stateless: numeric customer ids are derived deterministically from the JWT `sub`. |
 | `order-service` | 1 | 3 | Shared PostgreSQL; the outbox relay claims rows with `SELECT … FOR UPDATE SKIP LOCKED`, so replicas do not publish the same row. |
 | `notification-service` | 1 | 1 | Pinned to one replica: the notification list is in-memory per pod and the Redis consumer group sends each event to only one replica. With 2+ replicas, `GET /api/notifications` returns `[]` on pods that did not consume the event. Dedupe is also in-memory, so a crash + replay can duplicate a notification. |
+| `delivery-service` | 1 | 1 | Pinned to one replica: the delivery ledger is in-memory per pod. `POST /api/deliveries/sync` is idempotent by notification `eventId` within that pod. Move the ledger to Redis before scaling out. |
 
 Not autoscaled here:
 
@@ -547,8 +562,9 @@ Not autoscaled here:
 - PostgreSQL and Redis are single-replica stateful workloads in this demo. Use
   managed services or production-grade Helm charts for real workloads.
 
-The Deployments deliberately have **no `replicas` field**: the HPAs own the
-replica count, and re-applying the manifests will not fight them.
+The four HPA-managed Deployments deliberately have **no `replicas` field**: the
+HPAs own the replica count, and re-applying the manifests will not fight them.
+`delivery-service` is not autoscaled and declares `replicas: 1` directly.
 
 ### See a scale-out
 

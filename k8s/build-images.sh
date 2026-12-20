@@ -9,6 +9,7 @@ declare -A ports=(
   [user-service]=8081
   [order-service]=8083
   [notification-service]=8084
+  [delivery-service]=8085
 )
 
 for service in "${!ports[@]}"; do

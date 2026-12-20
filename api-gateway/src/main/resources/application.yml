@@ -57,6 +57,12 @@ spring:
             - Path=/api/notifications/**
           filters:
             - StripPrefix=1
+        - id: delivery-service
+          uri: lb://delivery-service
+          predicates:
+            - Path=/api/deliveries/**
+          filters:
+            - StripPrefix=1
       default-filters:
         # The gateway's own CustomerProvisioningFilter keeps the caller's Bearer
         # token and supplies a JIT customer id.

@@ -9,7 +9,7 @@ This guide builds and runs the full **Spring Boot / Spring Cloud e-commerce micr
 - Spring Cloud Gateway routing + Eureka service discovery / load balancing
 - DDD order domain (pricing/stock domain services, aggregate invariants)
 - CQRS-style command/query separation (separate read models)
-- Transactional outbox → Redis Streams → notification consumer
+- Transactional outbox → Redis Streams → notification consumer → **delivery consumer** (`delivery-service`, HTTP via Eureka)
 - OIDC/OAuth2 JWT security (no homegrown JWT)
 - React SPA login via **Authorization Code + PKCE** (Keycloak), Bearer token calls to the gateway
 - **Independent frontend deployment**: the SPA lives in `frontend/`, is served by its own nginx image, and `api-gateway` is API-only (no HTML/login)
@@ -32,9 +32,11 @@ api-gateway (Spring Cloud Gateway, JWT resource server, API-only)
   -> /api/catalog, /api/orders  -> order-service   (PostgreSQL + outbox + read models)
   -> /api/users                 -> user-service    (ACL / JIT customer provisioning)
   -> /api/notifications         -> notification-service (Redis Stream consumer)
+  -> /api/deliveries            -> delivery-service     (HTTP consumer of /notifications)
   -> Eureka service discovery
 
 order-service --outbox--> Redis Streams (orders:events) --> notification-service
+                                                            --> delivery-service (GET /notifications)
 ```
 
 ## Prerequisites
@@ -98,6 +100,7 @@ springbootcloud/frontend:latest
 springbootcloud/user-service:latest
 springbootcloud/order-service:latest
 springbootcloud/notification-service:latest
+springbootcloud/delivery-service:latest
 ```
 
 Confirm:
@@ -130,7 +133,7 @@ kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller --ti
 kind nodes cannot see your host Docker images unless you load them:
 
 ```powershell
-$images = @('eureka-server','api-gateway','frontend','user-service','order-service','notification-service')
+$images = @('eureka-server','api-gateway','frontend','user-service','order-service','notification-service','delivery-service')
 foreach ($img in $images) { kind load docker-image --name my-cluster "springbootcloud/${img}:latest" }
 ```
 
@@ -153,6 +156,7 @@ kubectl -n springbootcloud rollout status deployment/eureka-server --timeout=300
 kubectl -n springbootcloud rollout status deployment/user-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/order-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/notification-service --timeout=300s
+kubectl -n springbootcloud rollout status deployment/delivery-service --timeout=300s
 kubectl -n springbootcloud rollout status deployment/api-gateway --timeout=300s
 kubectl -n springbootcloud rollout status deployment/frontend --timeout=300s
 ```
@@ -211,6 +215,11 @@ The SPA is a separate static Deployment (`frontend/`); `/` is served by
    - `bob` / `password` (has `customer_id=8`, no admin)
 4. Click **Load catalog** (200) and **Place order** (201 + order details).
 5. Try **List orders (admin)**: `alice` gets 200; `bob` gets 403.
+6. In the **Deliveries** card, click **Sync deliveries** to consume the
+   notification feed, then **Load deliveries** to see the ledger table
+   (event, order, recipient, channel, status). This requires the
+   `notifications.read` scope; if your session predates it, use **Sign in again
+   for deliveries**.
 
 The gateway is API-only: `http://127.0.0.1/index.html` or `/` on port 8080 is
 not a web UI, and there is no server-side login on the gateway. Only the
@@ -227,11 +236,20 @@ Expected security behavior:
 ### 9.2 API smoke test (Bearer token)
 
 ```powershell
-$body = "grant_type=password&client_id=springbootcloud&username=alice&password=password&scope=openid%20orders.read%20orders.write%20orders.cancel%20catalog.read%20customer.read"
+$body = "grant_type=password&client_id=springbootcloud&username=alice&password=password&scope=openid%20orders.read%20orders.write%20orders.cancel%20catalog.read%20customer.read%20notifications.read"
 [System.IO.File]::WriteAllText("$env:TEMP\token-body.txt", $body, [System.Text.UTF8Encoding]::new($false))
 $token = (curl.exe -s --resolve "localhost:80:127.0.0.1" -X POST "http://localhost/realms/sbc/protocol/openid-connect/token" -H "Content-Type: application/x-www-form-urlencoded" --data-binary "@$env:TEMP\token-body.txt" | ConvertFrom-Json).access_token
 
 curl.exe -s -i -H "Authorization: Bearer $token" http://127.0.0.1/api/catalog
+```
+
+After placing an order, let delivery-service consume the notification feed and
+read its ledger (the same token must include `notifications.read`):
+
+```powershell
+curl.exe -s -i -H "Authorization: Bearer $token" http://127.0.0.1/api/notifications
+curl.exe -s -i -X POST -H "Authorization: Bearer $token" http://127.0.0.1/api/deliveries/sync
+curl.exe -s -i -H "Authorization: Bearer $token" http://127.0.0.1/api/deliveries
 ```
 
 Place an order (send JSON from a file; PowerShell quoting can mangle inline JSON):
@@ -246,10 +264,11 @@ curl.exe -s -i -X POST http://127.0.0.1/api/orders -H "Authorization: Bearer $to
 ```powershell
 kubectl -n springbootcloud logs deploy/order-service --tail=100
 kubectl -n springbootcloud logs deploy/notification-service --tail=100
+kubectl -n springbootcloud logs deploy/delivery-service --tail=100
 kubectl -n springbootcloud exec deploy/redis -- redis-cli XRANGE orders:events - +
 ```
 
-Look for `Published outbox event` (order-service) and `NOTIFICATION: received OrderPlaced` (notification-service).
+Look for `Published outbox event` (order-service), `NOTIFICATION: received OrderPlaced` (notification-service), and `DELIVERY: DELIVERED ...` (delivery-service, after `POST /api/deliveries/sync`).
 
 ### 9.4 Optional: Facebook login via Keycloak
 
@@ -290,8 +309,9 @@ kubectl -n springbootcloud describe hpa api-gateway
 
 Four HPAs target 70% CPU (`api-gateway`/`user-service` 2–4 replicas,
 `order-service` 1–3, `notification-service` pinned to 1 because its notification
-list is in-memory per replica). To force a visible scale-out without a load
-generator, temporarily lower the gateway target to 1%:
+list is in-memory per replica). `delivery-service` has no HPA and is also pinned
+to 1 replica because its delivery ledger is in-memory. To force a visible
+scale-out without a load generator, temporarily lower the gateway target to 1%:
 
 ```powershell
 '{"spec":{"metrics":[{"type":"Resource","resource":{"name":"cpu","target":{"type":"Utilization","averageUtilization":1}}}]}}' |
@@ -311,8 +331,8 @@ kubectl -n springbootcloud get pods -l app=api-gateway
 Restore the 70% target afterwards (same patch file, `averageUtilization` 70).
 Scale-down waits 300 seconds, so the replica count stays high for a few
 minutes. `order-service` is safe to scale because its outbox relay claims rows
-with `FOR UPDATE SKIP LOCKED`; `notification-service` replicas share the Redis
-consumer group.
+with `FOR UPDATE SKIP LOCKED`. `notification-service` and `delivery-service` stay
+at one replica until their state moves to a shared store.
 
 ## 10. Useful endpoints
 

@@ -6,6 +6,7 @@ $services = [ordered]@{
     "user-service"       = 8081
     "order-service"      = 8083
     "notification-service" = 8084
+    "delivery-service"     = 8085
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
