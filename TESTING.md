@@ -576,6 +576,75 @@ Notes:
   environment variables for `mvn spring-boot:run`. See
   [README.md Rate limiting](README.md#rate-limiting).
 
+## 10. Circuit breaking: fail fast when a downstream is down
+
+Both service-to-service HTTP calls are wrapped in Resilience4j circuit breakers
+with a bounded retry. The breakers are named `userService` (order-service →
+user-service ACL) and `notificationService` (delivery-service →
+notification-service feed). Each logical call gets up to 3 attempts with
+exponential backoff (100 ms base); once 2 of the last 3 calls fail, the breaker
+opens for 10 s and later calls are rejected immediately.
+
+With the kind stack running, expose the actuator endpoints locally:
+
+```powershell
+kubectl -n springbootcloud port-forward svc/delivery-service 8085:8085
+kubectl -n springbootcloud port-forward svc/order-service 8083:8083
+```
+
+Reuse `$alice` from section 8 and list the breakers (endpoints require a token):
+
+```powershell
+curl.exe -sS -H "Authorization: Bearer $alice" http://localhost:8085/actuator/circuitbreakers
+curl.exe -sS -H "Authorization: Bearer $alice" http://localhost:8083/actuator/circuitbreakers
+```
+
+Expected: a `circuitBreakers` map containing `notificationService` (delivery)
+and `userService` (order), both with `state: CLOSED`.
+
+Now take the notification feed away and sync a few times. Use the direct
+port-forward URL for a deterministic test; calling through the ingress can hit
+its 30 s read timeout while Eureka still caches a stale instance.
+
+```powershell
+kubectl -n springbootcloud scale deploy/notification-service --replicas=0
+1..4 | ForEach-Object {
+  try {
+    Invoke-RestMethod -Method Post http://localhost:8085/deliveries/sync `
+      -Headers @{ Authorization = "Bearer $alice" } | Out-Null
+  } catch {
+    "HTTP {0} Retry-After={1}" -f [int]$_.Exception.Response.StatusCode, `
+      $_.Exception.Response.Headers['Retry-After']
+  }
+}
+curl.exe -sS -H "Authorization: Bearer $alice" http://localhost:8085/actuator/circuitbreakerevents
+```
+
+Expected: `503` with `Retry-After: 5`; the breaker reports `state: OPEN` with
+`notPermittedCalls > 0`, and the event log shows `ERROR` entries followed by
+`FAILURE_RATE_EXCEEDED`, `STATE_TRANSITION: CLOSED_TO_OPEN` and `NOT_PERMITTED`.
+That last event is the proof that calls are rejected without touching the
+downstream. Restore the feed with
+`kubectl -n springbootcloud scale deploy/notification-service --replicas=1`.
+Eureka's local cache needs a refresh (up to ~30 s). After the breaker's 10 s
+wait, the first successful sync moves it to `HALF_OPEN`; a second successful
+sync returns it to `CLOSED` (2 half-open probe calls are required).
+
+The ACL breaker behaves the same way: scale `user-service` to `0`, place a few
+orders, and expect `503 Customer directory unavailable` plus a `userService`
+breaker in the order-service event log. A `404` from `/legacy/users/{id}` is
+deliberately **not** counted as a failure and is not retried, because it is a
+business result ("customer not found"), not an outage.
+
+Notes:
+
+- Breakers are per pod, in-memory; restarting a pod resets the circuit state.
+- Timeouts on the HTTP clients (2 s connect / 3 s read) let the breaker detect
+  slow calls as well as connection failures.
+- Retry is inside the breaker (`circuitBreakerAspectOrder: 1`,
+  `retryAspectOrder: 2`), so one user request is recorded as one CB outcome,
+  not three.
+
 ## Troubleshooting
 
 | Symptom | Check |

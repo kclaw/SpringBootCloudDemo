@@ -46,4 +46,48 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics,circuitbreakers,circuitbreakerevents,retryevents
+  endpoint:
+    health:
+      show-details: when-authorized
+  health:
+    # An open breaker is an upstream problem, not a reason to kill this pod.
+    circuitbreakers:
+      enabled: false
+
+# Circuit breaker wraps retry: one logical ACL call (including its retry
+# attempts) counts as one CB outcome. 404 is a business result, not a failure.
+resilience4j:
+  circuitbreaker:
+    circuitBreakerAspectOrder: 1
+    configs:
+      default:
+        slidingWindowSize: 5
+        minimumNumberOfCalls: 3
+        failureRateThreshold: 60
+        slowCallDurationThreshold: 2s
+        slowCallRateThreshold: 80
+        waitDurationInOpenState: 10s
+        permittedNumberOfCallsInHalfOpenState: 2
+        registerHealthIndicator: true
+        eventConsumerBufferSize: 20
+    instances:
+      userService:
+        baseConfig: default
+        ignoreExceptions:
+          - com.example.orderservice.domain.exception.CustomerNotFoundException
+  retry:
+    retryAspectOrder: 2
+    configs:
+      default:
+        maxAttempts: 3
+        waitDuration: 100ms
+        enableExponentialBackoff: true
+        exponentialBackoffMultiplier: 2
+    instances:
+      userService:
+        baseConfig: default
+        retryExceptions:
+          - com.example.orderservice.domain.exception.CustomerDirectoryUnavailableException
+        ignoreExceptions:
+          - com.example.orderservice.domain.exception.CustomerNotFoundException

@@ -133,7 +133,7 @@ Note gateway strips `/api`; service-local `/orders`. **`customerId` in JSON igno
 
 `RS256`, `kid`, JWKS rotation, `iss`, `aud`, `exp`, `nbf`, no `alg=none`, `clockSkew` small. **CSRF disabled for the stateless Bearer path.** The demo SPA keeps tokens in `sessionStorage` for simplicity; production SPAs should prefer in-memory tokens (or a BFF with `HttpOnly` cookies), add a strict CSP against XSS, use short access-token lifetimes with refresh rotation, and send `Secure`/`SameSite` cookies when a BFF is used. HTTPS + internal `mTLS` + `NetworkPolicy`. 
 
-**`OrderReadModel`/`CatalogReadModel`** projections protected at query service; **write invariants use `catalog_products` write table + `@Version` + transaction**, not eventual read. **Outbox/Redis events** require Redis auth/TLS; event payloads no secrets; consumers idempotent. **`Eureka`** not JWT-protected in this implementation; network restrict. 
+**`OrderReadModel`/`CatalogReadModel`** projections protected at query service; **write invariants use `catalog_products` write table + `@Version` + transaction**, not eventual read. **Outbox/Redis events** require Redis auth/TLS; event payloads no secrets; consumers idempotent. **`Eureka`** not JWT-protected in this implementation; network restrict. The ACL and notification-feed calls use bounded timeouts, retries and Resilience4j circuit breakers; their fallbacks preserve the domain error (404 stays 404, outage becomes 503) rather than silently degrading authorization. 
 
 ## Kubernetes
 

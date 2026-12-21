@@ -87,6 +87,39 @@ warning and lets the request through, so a cache outage does not become an API
 outage (the outbox path is likewise designed to survive a Redis outage).
 Configure limits in [`k8s/configmap.yaml`](k8s/configmap.yaml) for the cluster.
 
+## Circuit breaking
+
+Rate limiting protects the gateway from *too many* requests; circuit breaking
+protects a caller from a *failing* downstream. Two calls are guarded by
+Resilience4j (Spring Boot 3 starter, version managed by the Spring Cloud BOM):
+
+| Breaker | Caller → callee | On failure |
+|---|---|---|
+| `userService` | `order-service` → `user-service` `/legacy/users/{id}` (ACL) | fallback throws `CustomerDirectoryUnavailableException` → `503` |
+| `notificationService` | `delivery-service` → `notification-service` `/notifications` | fallback throws `NotificationFeedUnavailableException` → `503 + Retry-After: 5` |
+
+Each breaker uses a 5-call sliding window, opens after 2 of 3 calls fail
+(`failureRateThreshold: 60`), waits 10 s, then allows 2 half-open probe calls.
+A bounded retry (3 attempts, 100 ms → 200 ms exponential backoff) runs **inside**
+the breaker, so a single user request is one CB outcome rather than three.
+Client HTTP timeouts are 2 s connect / 3 s read, which also enables slow-call
+detection (`slowCallDurationThreshold: 2s`).
+
+`404` from the ACL is ignored by both the breaker and the retry: "customer not
+found" is a business outcome, not a downstream outage.
+
+Circuit state is in memory per pod. Inspect it through the (authenticated)
+actuator endpoints:
+
+```
+GET /actuator/circuitbreakers          -> {"circuitBreakers":{"userService":{"state":"CLOSED",...}}}
+GET /actuator/circuitbreakerevents     -> ERROR / NOT_PERMITTED / STATE_TRANSITION events
+GET /actuator/metrics/resilience4j.circuitbreaker.calls
+```
+
+See [`TESTING.md`](TESTING.md#10-circuit-breaking-fail-fast-when-a-downstream-is-down)
+for a live fail-fast demonstration.
+
 ## DDD structure in `order-service`
 
 ```
@@ -408,4 +441,8 @@ setup, outbox failure testing, scaling constraints, and troubleshooting.
 - Persist consumer dedupe keys; in-memory dedupe is demo-only.
 - Consider Debezium/CDC instead of polling once volume grows.
 - Publish domain events from the application layer, not from controllers.
-- Add resilience (timeouts, circuit breaker, retries with backoff) around ACL calls.
+- Circuit breakers, bounded retries and timeouts around the ACL and notification
+  feed calls are implemented (see [Circuit breaking](#circuit-breaking)); for a
+  multi-pod deployment, export their metrics and alert on open circuits, and
+  consider a shared state store before scaling notification/delivery beyond one
+  replica.
